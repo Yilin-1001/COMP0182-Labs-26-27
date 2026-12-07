@@ -1,0 +1,10 @@
+# Lab 8 extension: start each robot at the first cell of results/schedule.json.
+# x, y = case.grid.cell_to_map(path[0]) in map metres; yaw faces the first move.
+- robot_name: tb_lab8_a
+  x: -3.00
+  y: -1.20
+  yaw: 1.5708    # A's first move is (5,6) -> (5,7): +y
+- robot_name: tb_lab8_b
+  x: -0.50
+  y: 1.30
+  yaw: -1.5708   # B's first move is (10,11) -> (10,10): -y
