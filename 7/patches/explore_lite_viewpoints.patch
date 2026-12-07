@@ -1,0 +1,529 @@
+diff --git a/explore/include/explore/costmap_client.h b/explore/include/explore/costmap_client.h
+index 42b065e..c592c93 100644
+--- a/explore/include/explore/costmap_client.h
++++ b/explore/include/explore/costmap_client.h
+@@ -66,9 +66,9 @@ public:
+   Costmap2DClient(rclcpp::Node& node, const tf2_ros::Buffer* tf_listener);
+   /**
+    * @brief Get the pose of the robot in the global frame of the costmap
+-   * @return pose of the robot in the global frame of the costmap
++   * @return whether a current transform supplied the robot pose
+    */
+-  geometry_msgs::msg::Pose getRobotPose() const;
++  bool getRobotPose(geometry_msgs::msg::Pose& pose) const;
+
+   /**
+    * @brief Return a pointer to the "master" costmap which receives updates from
+diff --git a/explore/include/explore/explore.h b/explore/include/explore/explore.h
+index 8799783..94024ee 100644
+--- a/explore/include/explore/explore.h
++++ b/explore/include/explore/explore.h
+@@ -97,6 +97,12 @@ private:
+       const std::vector<frontier_exploration::Frontier>& frontiers);
+
+   bool goalOnBlacklist(const geometry_msgs::msg::Point& goal);
++  bool selectViewpoint(const std::vector<frontier_exploration::Frontier>& frontiers,
++                       const geometry_msgs::msg::Point& position,
++                       geometry_msgs::msg::Pose& goal);
++
++  nav_msgs::msg::OccupancyGrid::ConstSharedPtr navigation_costmap_;
++  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr navigation_costmap_sub_;
+
+   NavigationGoalHandle::SharedPtr navigation_goal_handle_;
+   // void
+@@ -128,8 +134,9 @@ private:
+   void resumeCallback(const std_msgs::msg::Bool::SharedPtr msg);
+
+   std::vector<geometry_msgs::msg::Point> frontier_blacklist_;
+-  geometry_msgs::msg::Point prev_goal_;
+-  double prev_distance_;
++  geometry_msgs::msg::Point active_target_;
++  geometry_msgs::msg::Point last_progress_position_;
++  bool cancel_pending_{false};
+   rclcpp::Time last_progress_;
+   size_t last_markers_count_;
+
+@@ -143,7 +150,6 @@ private:
+   bool visualize_;
+   bool return_to_init_;
+   std::string robot_base_frame_;
+-  bool resuming_ = false;
+   bool goal_active_{false};
+   rclcpp_action::GoalUUID active_goal_id_;
+ };
+diff --git a/explore/src/costmap_client.cpp b/explore/src/costmap_client.cpp
+index ae2da83..82398b5 100644
+--- a/explore/src/costmap_client.cpp
++++ b/explore/src/costmap_client.cpp
+@@ -219,42 +219,31 @@ void Costmap2DClient::updatePartialMap(
+   }
+ }
+
+-geometry_msgs::msg::Pose Costmap2DClient::getRobotPose() const
++bool Costmap2DClient::getRobotPose(geometry_msgs::msg::Pose& pose) const
+ {
+   geometry_msgs::msg::PoseStamped robot_pose;
+-  geometry_msgs::msg::Pose empty_pose;
+   robot_pose.header.frame_id = robot_base_frame_;
+-  robot_pose.header.stamp = node_.now();
++  // The SLAM transform arrives behind /clock, so use the latest common TF time.
++  robot_pose.header.stamp = builtin_interfaces::msg::Time();
++  auto& clock = *node_.get_clock();
+
+-  auto& clk = *node_.get_clock();
+-
+-  // get the global pose of the robot
+   try {
+     robot_pose = tf_->transform(robot_pose, global_frame_,
+                                 tf2::durationFromSec(transform_tolerance_));
+-  } catch (tf2::LookupException& ex) {
+-    RCLCPP_ERROR_THROTTLE(node_.get_logger(), clk, 1000,
+-                          "No Transform available Error looking up robot pose: "
+-                          "%s\n",
+-                          ex.what());
+-    return empty_pose;
+-  } catch (tf2::ConnectivityException& ex) {
+-    RCLCPP_ERROR_THROTTLE(node_.get_logger(), clk, 1000,
+-                          "Connectivity Error looking up robot pose: %s\n",
+-                          ex.what());
+-    return empty_pose;
+-  } catch (tf2::ExtrapolationException& ex) {
+-    RCLCPP_ERROR_THROTTLE(node_.get_logger(), clk, 1000,
+-                          "Extrapolation Error looking up robot pose: %s\n",
+-                          ex.what());
+-    return empty_pose;
+-  } catch (tf2::TransformException& ex) {
+-    RCLCPP_ERROR_THROTTLE(node_.get_logger(), clk, 1000, "Other error: %s\n",
+-                          ex.what());
+-    return empty_pose;
++  } catch (const tf2::TransformException& ex) {
++    RCLCPP_WARN_THROTTLE(node_.get_logger(), clock, 1000,
++                         "Waiting for the robot pose: %s", ex.what());
++    return false;
+   }
+
+-  return robot_pose.pose;
++  const rclcpp::Time stamp(robot_pose.header.stamp, clock.get_clock_type());
++  if (stamp.nanoseconds() == 0 || (clock.now() - stamp).seconds() > 2.0) {
++    RCLCPP_WARN_THROTTLE(node_.get_logger(), clock, 1000,
++                         "Waiting for a fresh map-to-robot transform");
++    return false;
++  }
++  pose = robot_pose.pose;
++  return true;
+ }
+
+ std::array<unsigned char, 256> init_translation_table()
+diff --git a/explore/src/explore.cpp b/explore/src/explore.cpp
+index d72fb18..e09b9b4 100644
+--- a/explore/src/explore.cpp
++++ b/explore/src/explore.cpp
+@@ -38,16 +38,10 @@
+
+ #include <explore/explore.h>
+
+-#include <thread>
+-
+-inline static bool same_point(const geometry_msgs::msg::Point& one,
+-                              const geometry_msgs::msg::Point& two)
+-{
+-  double dx = one.x - two.x;
+-  double dy = one.y - two.y;
+-  double dist = sqrt(dx * dx + dy * dy);
+-  return dist < 0.01;
+-}
++#include <algorithm>
++#include <limits>
++#include <queue>
++#include <tuple>
+
+ namespace explore
+ {
+@@ -57,7 +51,6 @@ Explore::Explore()
+   , tf_buffer_(this->get_clock())
+   , tf_listener_(tf_buffer_)
+   , costmap_client_(*this, &tf_buffer_)
+-  , prev_distance_(0)
+   , last_markers_count_(0)
+ {
+   double timeout;
+@@ -86,6 +79,12 @@ Explore::Explore()
+       rclcpp_action::create_client<nav2_msgs::action::NavigateToPose>(
+           this, ACTION_NAME);
+
++  navigation_costmap_sub_ = this->create_subscription<nav_msgs::msg::OccupancyGrid>(
++      "/global_costmap/costmap", rclcpp::QoS(1).transient_local(),
++      [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr map) {
++        navigation_costmap_ = map;
++      });
++
+   search_ = frontier_exploration::FrontierSearch(costmap_client_.getCostmap(),
+                                                  potential_scale_, gain_scale_,
+                                                  min_frontier_size, logger_);
+@@ -226,97 +225,199 @@ void Explore::visualizeFrontiers(
+   marker_array_publisher_->publish(markers_msg);
+ }
+
+-void Explore::makePlan()
++bool Explore::selectViewpoint(
++    const std::vector<frontier_exploration::Frontier>& frontiers,
++    const geometry_msgs::msg::Point& position, geometry_msgs::msg::Pose& goal)
+ {
+-  // find frontiers
+-  auto pose = costmap_client_.getRobotPose();
+-  // get frontiers sorted according to cost
+-  auto frontiers = search_.searchFrom(pose.position);
+-  RCLCPP_DEBUG(logger_, "found %lu frontiers", frontiers.size());
+-  for (size_t i = 0; i < frontiers.size(); ++i) {
+-    RCLCPP_DEBUG(logger_, "frontier %zd cost: %f", i, frontiers[i].cost);
++  const auto& map = *navigation_costmap_;
++  const auto* slam_grid = costmap_client_.getCostmap();
++  const nav2_costmap_2d::Costmap2D nav_grid(map);
++  const auto width = nav_grid.getSizeInCellsX();
++  const auto height = nav_grid.getSizeInCellsY();
++  const auto resolution = nav_grid.getResolution();
++  if (resolution <= 0.0 || map.data.size() != static_cast<size_t>(width) * height) {
++    return false;
+   }
+
+-  if (frontiers.empty()) {
+-    RCLCPP_WARN(logger_, "No frontiers found, stopping.");
+-    auto status_msg = explore_lite_msgs::msg::ExploreStatus();
+-    status_msg.status = explore_lite_msgs::msg::ExploreStatus::EXPLORATION_COMPLETE;
+-    status_pub_->publish(status_msg);
+-    stop(true);
+-    return;
++  unsigned int start_x, start_y;
++  if (!nav_grid.worldToMap(position.x, position.y, start_x, start_y)) {
++    return false;
+   }
+-
+-  // publish frontiers as visualization markers
+-  if (visualize_) {
+-    visualizeFrontiers(frontiers);
++  const auto start = nav_grid.getIndex(start_x, start_y);
++  const auto passable = [&](unsigned int cell) {
++    return map.data[cell] >= 0 && map.data[cell] < 99;
++  };
++  if (!passable(start)) {
++    return false;
+   }
+
+-  // find non blacklisted frontier
+-  auto frontier =
+-      std::find_if_not(frontiers.begin(), frontiers.end(),
+-                       [this](const frontier_exploration::Frontier& f) {
+-                         return goalOnBlacklist(f.centroid);
+-                       });
+-  if (frontier == frontiers.end()) {
+-    RCLCPP_WARN(logger_, "All frontiers traversed/tried out, stopping.");
+-    auto status_msg = explore_lite_msgs::msg::ExploreStatus();
+-    status_msg.status = explore_lite_msgs::msg::ExploreStatus::EXPLORATION_COMPLETE;
+-    status_pub_->publish(status_msg);
+-    stop(true);
+-    return;
++  // Nav2's Student planner uses four-connected moves through known cells.
++  std::vector<int> distance(map.data.size(), -1);
++  std::queue<unsigned int> pending;
++  distance[start] = 0;
++  pending.push(start);
++  while (!pending.empty()) {
++    const auto cell = pending.front();
++    pending.pop();
++    const auto enqueue = [&](unsigned int neighbor) {
++      if (distance[neighbor] < 0 && passable(neighbor)) {
++        distance[neighbor] = distance[cell] + 1;
++        pending.push(neighbor);
++      }
++    };
++    if (cell % width > 0) {
++      enqueue(cell - 1);
++    }
++    if (cell % width < width - 1) {
++      enqueue(cell + 1);
++    }
++    if (cell >= width) {
++      enqueue(cell - width);
++    }
++    if (cell < width * (height - 1)) {
++      enqueue(cell + width);
++    }
+   }
+-  geometry_msgs::msg::Point target_position = frontier->centroid;
+-
+-  // time out if we are not making any progress
+-  bool same_goal = same_point(prev_goal_, target_position);
+
+-  prev_goal_ = target_position;
+-  if (!same_goal || prev_distance_ > frontier->min_distance) {
+-    // we have different goal or we made some progress
+-    last_progress_ = this->now();
+-    prev_distance_ = frontier->min_distance;
++  constexpr double min_viewpoint_distance = 0.25;
++  constexpr double max_viewpoint_distance = 0.65;
++  constexpr double desired_viewpoint_distance = 0.35;
++  constexpr double min_move_distance = 0.20;
++  const int radius = std::ceil(max_viewpoint_distance / resolution);
++
++  // Preserve Explore's frontier order. Within a frontier prefer clearance
++  // for the final turn, then the viewing distance and the shorter route.
++  for (const auto& frontier : frontiers) {
++    auto best = std::make_tuple(std::numeric_limits<int>::max(),
++                                std::numeric_limits<double>::infinity(),
++                                std::numeric_limits<int>::max());
++    bool found = false;
++    for (const auto& boundary : frontier.points) {
++      unsigned int bx, by;
++      if (!nav_grid.worldToMap(boundary.x, boundary.y, bx, by)) {
++        continue;
++      }
++      const int min_x = std::max(0, static_cast<int>(bx) - radius);
++      const int min_y = std::max(0, static_cast<int>(by) - radius);
++      const int max_x = std::min(static_cast<int>(width) - 1, static_cast<int>(bx) + radius);
++      const int max_y = std::min(static_cast<int>(height) - 1, static_cast<int>(by) + radius);
++      for (int y = min_y; y <= max_y; ++y) {
++        for (int x = min_x; x <= max_x; ++x) {
++          const auto cell = nav_grid.getIndex(x, y);
++          if (distance[cell] < 0) {
++            continue;
++          }
++          geometry_msgs::msg::Point viewpoint;
++          nav_grid.mapToWorld(x, y, viewpoint.x, viewpoint.y);
++          const double dx = boundary.x - viewpoint.x;
++          const double dy = boundary.y - viewpoint.y;
++          const double offset = std::hypot(dx, dy);
++          const auto score = std::make_tuple(static_cast<int>(map.data[cell]),
++                                             std::abs(offset - desired_viewpoint_distance),
++                                             distance[cell]);
++          if (offset < min_viewpoint_distance || offset > max_viewpoint_distance ||
++              score >= best ||
++              std::hypot(viewpoint.x - position.x, viewpoint.y - position.y) < min_move_distance ||
++              goalOnBlacklist(viewpoint)) {
++            continue;
++          }
++          unsigned int slam_x, slam_y;
++          if (!slam_grid->worldToMap(viewpoint.x, viewpoint.y, slam_x, slam_y) ||
++              slam_grid->getCost(slam_x, slam_y) != nav2_costmap_2d::FREE_SPACE) {
++            continue;
++          }
++          const double yaw = std::atan2(dy, dx);
++          goal.position = viewpoint;
++          goal.orientation.z = std::sin(yaw / 2);
++          goal.orientation.w = std::cos(yaw / 2);
++          best = score;
++          found = true;
++        }
++      }
++    }
++    if (found) {
++      return true;
++    }
+   }
+-  // black list if we've made no progress for a long time
+-  if (goal_active_ &&
+-      (this->now() - last_progress_ >
+-       tf2::durationFromSec(progress_timeout_)) &&
+-      !resuming_) {
+-    frontier_blacklist_.push_back(target_position);
+-    RCLCPP_DEBUG(logger_, "Adding current goal to black list");
+-    makePlan();
++  return false;
++}
++
++void Explore::makePlan()
++{
++  geometry_msgs::msg::Pose pose;
++  if (!costmap_client_.getRobotPose(pose)) {
+     return;
+   }
+
+-  // ensure only first call of makePlan was set resuming to true
+-  if (resuming_) {
+-    resuming_ = false;
++  const auto now = this->now();
++  if (goal_active_) {
++    if (std::hypot(pose.position.x - last_progress_position_.x,
++                   pose.position.y - last_progress_position_.y) >= 0.08) {
++      last_progress_position_ = pose.position;
++      last_progress_ = now;
++    }
++    if (navigation_goal_handle_ && !cancel_pending_ &&
++        now - last_progress_ > rclcpp::Duration::from_seconds(progress_timeout_)) {
++      RCLCPP_WARN(logger_, "No progress to the current viewpoint; trying another");
++      frontier_blacklist_.push_back(active_target_);
++      cancel_pending_ = true;
++      move_base_client_->async_cancel_goal(navigation_goal_handle_);
++    }
++    return;
+   }
+
+-  // we don't need to do anything if we still pursuing the same goal
+-  if (same_goal && goal_active_) {
++  if (!navigation_costmap_ ||
++      navigation_costmap_->header.frame_id != costmap_client_.getGlobalFrameID()) {
++    RCLCPP_INFO_THROTTLE(logger_, *this->get_clock(), 2000, "Waiting for the Nav2 costmap");
+     return;
+   }
+
+-  RCLCPP_DEBUG(logger_, "Sending goal to move base nav2");
++  auto frontiers = search_.searchFrom(pose.position);
++  if (frontiers.empty()) {
++    RCLCPP_INFO(logger_, "No detectable frontiers remain");
++    auto status_msg = explore_lite_msgs::msg::ExploreStatus();
++    status_msg.status = explore_lite_msgs::msg::ExploreStatus::EXPLORATION_COMPLETE;
++    status_pub_->publish(status_msg);
++    stop(true);
++    return;
++  }
++  if (visualize_) {
++    visualizeFrontiers(frontiers);
++  }
+
+-  // send goal to move_base if we have something new to pursue
+   auto goal = nav2_msgs::action::NavigateToPose::Goal();
+-  goal.pose.pose.position = target_position;
+-  goal.pose.pose.orientation.w = 1.;
++  if (!selectViewpoint(frontiers, pose.position, goal.pose.pose)) {
++    RCLCPP_WARN_THROTTLE(logger_, *this->get_clock(), 5000,
++                         "%zu frontiers remain; waiting for a new reachable viewpoint",
++                         frontiers.size());
++    return;
++  }
++  const auto target_position = goal.pose.pose.position;
+   goal.pose.header.frame_id = costmap_client_.getGlobalFrameID();
+-  goal.pose.header.stamp = this->now();
++  goal.pose.header.stamp = now;
++  last_progress_ = now;
++  last_progress_position_ = pose.position;
++  active_target_ = target_position;
++  RCLCPP_INFO(logger_, "Navigating to frontier viewpoint (%.2f, %.2f)",
++              target_position.x, target_position.y);
+
+   goal_active_ = true;
+   auto send_goal_options = rclcpp_action::Client<
+       nav2_msgs::action::NavigateToPose>::SendGoalOptions();
+
+   send_goal_options.goal_response_callback =
+-      [this](const NavigationGoalHandle::SharedPtr& goal_handle) {
++      [this, target_position](const NavigationGoalHandle::SharedPtr& goal_handle) {
+         if (!goal_handle) {
+           RCLCPP_ERROR(logger_, "Goal was REJECTED by the action server");
++          frontier_blacklist_.push_back(target_position);
+           goal_active_ = false;
+         } else {
++          navigation_goal_handle_ = goal_handle;
+           active_goal_id_ = goal_handle->get_goal_id();
++          if (exploring_timer_->is_canceled()) {
++            cancel_pending_ = true;
++            move_base_client_->async_cancel_goal(navigation_goal_handle_);
++          }
+           RCLCPP_DEBUG(logger_, "Goal ACCEPTED, uuid: %s",
+             rclcpp_action::to_string(active_goal_id_).c_str());
+         }
+@@ -381,49 +482,19 @@ void Explore::reachedGoal(const NavigationGoalHandle::WrappedResult& result,
+   }
+
+   goal_active_ = false;
+-  switch (result.code) {
+-    case rclcpp_action::ResultCode::SUCCEEDED:
+-      RCLCPP_DEBUG(logger_, "Goal was successful");
+-      last_progress_ = this->now();
+-      prev_distance_ = 0;
+-      break;
+-    case rclcpp_action::ResultCode::ABORTED:
+-#ifdef NAV2_RESULT_HAS_ERROR_CODE
+-      if (result.result && result.result->error_code != 0) {
+-        RCLCPP_DEBUG(logger_, "Goal aborted with error_code=%d (%s) — blacklisting frontier",
+-                     result.result->error_code,
+-                     result.result->error_msg.c_str());
+-        frontier_blacklist_.push_back(frontier_goal);
+-      } else {
+-        RCLCPP_DEBUG(logger_, "Goal aborted with error_code=0 — likely a preemption, not blacklisting");
+-      }
+-#else
+-      // Humble: no error_code field, blacklist unconditionally on abort
+-      RCLCPP_DEBUG(logger_, "Goal aborted — blacklisting frontier");
+-      frontier_blacklist_.push_back(frontier_goal);
+-#endif
+-      // If it was aborted probably because we've found another frontier goal,
+-      // so just return and don't make plan again
+-      return;
+-    case rclcpp_action::ResultCode::CANCELED:
+-      RCLCPP_DEBUG(logger_, "Goal was canceled");
+-      // If goal canceled might be because exploration stopped from topic. Don't make new plan.
+-      return;
+-    default:
+-      RCLCPP_WARN(logger_, "Unknown result code from move base nav2");
+-      break;
++  cancel_pending_ = false;
++  navigation_goal_handle_.reset();
++  if (result.code == rclcpp_action::ResultCode::SUCCEEDED) {
++    RCLCPP_INFO(logger_, "Reached frontier viewpoint (%.2f, %.2f)",
++                frontier_goal.x, frontier_goal.y);
++  } else if (result.code == rclcpp_action::ResultCode::ABORTED) {
++    RCLCPP_WARN(logger_, "Viewpoint (%.2f, %.2f) aborted; trying another",
++                frontier_goal.x, frontier_goal.y);
++  } else {
++    return;
+   }
+-  // find new goal immediately regardless of planning frequency.
+-  // execute via timer to prevent dead lock in move_base_client (this is
+-  // callback for sendGoal, which is called in makePlan). the timer must live
+-  // until callback is executed.
+-  // oneshot_ = relative_nh_.createTimer(
+-  //     ros::Duration(0, 0), [this](const ros::TimerEvent&) { makePlan(); },
+-  //     true);
+-
+-  // Because of the 1-thread-executor nature of ros2 I think timer is not
+-  // needed.
+-  makePlan();
++  frontier_blacklist_.push_back(frontier_goal);
++  // Let the periodic timer pick the next goal after pending map updates.
+ }
+
+ void Explore::start()
+@@ -438,7 +509,6 @@ void Explore::stop(bool finished_exploring)
+ {
+   RCLCPP_INFO(logger_, "Exploration stopped.");
+
+-  goal_active_ = false;
+   // Only publish paused status if manually stopped (not finished exploring)
+   if (!finished_exploring) {
+     auto status_msg = explore_lite_msgs::msg::ExploreStatus();
+@@ -446,8 +516,13 @@ void Explore::stop(bool finished_exploring)
+     status_pub_->publish(status_msg);
+   }
+
+-  move_base_client_->async_cancel_all_goals();
+-  exploring_timer_->cancel();
++  if (navigation_goal_handle_ && !cancel_pending_) {
++    cancel_pending_ = true;
++    move_base_client_->async_cancel_goal(navigation_goal_handle_);
++  }
++  if (exploring_timer_) {
++    exploring_timer_->cancel();
++  }
+
+   if (return_to_init_ && finished_exploring) {
+     returnToInitialPose();
+@@ -456,7 +531,6 @@ void Explore::stop(bool finished_exploring)
+
+ void Explore::resume()
+ {
+-  resuming_ = true;
+   RCLCPP_INFO(logger_, "Exploration resuming.");
+   auto status_msg = explore_lite_msgs::msg::ExploreStatus();
+   status_msg.status = explore_lite_msgs::msg::ExploreStatus::EXPLORATION_IN_PROGRESS;
+diff --git a/explore/src/frontier_search.cpp b/explore/src/frontier_search.cpp
+index 6085fd8..8bd4f9c 100644
+--- a/explore/src/frontier_search.cpp
++++ b/explore/src/frontier_search.cpp
+@@ -111,6 +111,8 @@ Frontier FrontierSearch::buildNewFrontier(unsigned int initial_cell,
+   costmap_->indexToCells(initial_cell, ix, iy);
+   costmap_->mapToWorld(ix, iy, output.initial.x, output.initial.y);
+
++  output.points.push_back(output.initial);
++
+   // push initial gridcell onto queue
+   std::queue<unsigned int> bfs;
+   bfs.push(initial_cell);

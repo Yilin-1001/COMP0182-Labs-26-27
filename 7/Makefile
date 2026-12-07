@@ -48,6 +48,7 @@ ROS_OVERLAY := $(ROS_BASE) source ros2_ws/install/setup.bash &&
 EXPLORE_DIR := ros2_ws/src/m-explore-ros2
 EXPLORE_URL := https://github.com/robo-friends/m-explore-ros2.git
 EXPLORE_REV := 326cf8a0b487c34246bb8f3326afbcd69576dc60
+EXPLORE_PATCH := $(abspath patches/explore_lite_viewpoints.patch)
 
 .PHONY: mast-head help require-robot require-sim build sim localise mapping nav \
 	rviz teleop pose explore decode mission check check-hardware
@@ -120,6 +121,9 @@ explore: ## Fetch explore_lite and run the launch exercise
 	if [ "$$(git -C "$(EXPLORE_DIR)" rev-parse HEAD 2>/dev/null)" != "$(EXPLORE_REV)" ]; then \
 		git -C "$(EXPLORE_DIR)" fetch --depth 1 origin "$(EXPLORE_REV)"; \
 		git -C "$(EXPLORE_DIR)" checkout --detach FETCH_HEAD; \
+	fi; \
+	if ! git -C "$(EXPLORE_DIR)" apply --reverse --check "$(EXPLORE_PATCH)" 2>/dev/null; then \
+		git -C "$(EXPLORE_DIR)" apply "$(EXPLORE_PATCH)"; \
 	fi
 	@$(ROS_BASE) cd ros2_ws && colcon build --symlink-install --packages-up-to explore_lite
 	@$(ROS_OVERLAY) exec ros2 launch ./exercises/explore_starter.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME"
