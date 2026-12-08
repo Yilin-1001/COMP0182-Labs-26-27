@@ -24,9 +24,9 @@ f.diamond("pend", X0, Y["pend"], "Sign sighted\nbut not\nconfirmed?")
 f.box("confirm", XL, Y["pend"], "Confirm entrance", "drive to its entrance,\nread 3 frames, store pose\n→ confirm_entrance", expand=True)
 f.diamond("room", X0, Y["room"], "Room not yet\nlooked into?")
 f.diamond("wall", XR, Y["room"], "Unseen wall or\nunmapped space\nleft?")
-f.box("look", X0, Y["look"], "Room look", "corridor stop outside its door")
-f.box("net", XR, Y["look"], "Safety net", "best view of unseen walls\nor unmapped space;\nnever in a confirmed room",
-      kind="fallback")
+f.box("look", X0, Y["look"], "Room look", "corridor stop outside its door\n→ room_look", expand=True)
+f.box("net", XR, Y["look"], "Safety net", "best view of unseen walls\nor unmapped space\n→ safety_net",
+      kind="fallback", expand=True)
 f.box("nav", X0, Y["nav"], "Navigate", "Nav2; camera watches for signs")
 f.diamond("fail", X0, Y["fail"], "6 failures\nin a row?")
 f.diamond("all", XR, Y["fail"], "All 3\nentrances\nconfirmed?")
