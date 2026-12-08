@@ -97,6 +97,9 @@
 | [`config/real_mission.yaml`](../../config/real_mission.yaml) | `target_fruit` | 助教分配的目标（现在是 `null`，程序会报错） |
 |  | `marker_id_to_fruit`、`marker_dictionary` | 助教给的真实对照表（B4） |
 | [`blind/config.yaml`](../../blind/config.yaml) | `camera.marker_side_m` | 实测的黑色方块边长 `s_marker`（B1），单位 m |
+| `.env` | `USE_SIM_TIME` | `false` |
+|  | `ROS_LOCALHOST_ONLY` | 通常为 `0`：要和机器人跨机通信（SIM 用的 `1` 只允许本机通信；以助教要求为准） |
+|  | `ROBOT_NAME`、`ROS_DOMAIN_ID` | 助教分配的机器人名（`tb_<NAME>`）和 DDS 域号 |
 
 如果几块牌子的尺寸不一样，`marker_side_m` 只能填一个值。差多少比例，PnP 距离就差多少比例，见 §5.4。
 
@@ -136,7 +139,28 @@
 
 ---
 
-## 4. 与 Nav2 代价地图耦合的参数（P1）
+## 4. Nav2 参数（P1）
+
+`make nav` 启动时，[`launch/nav.launch.py`](../../launch/nav.launch.py) 读取 [`config/nav_tuning.yaml`](../../config/nav_tuning.yaml) 里的 11 个数，填进 [`config/static/nav2.yaml`](../../config/static/nav2.yaml) 的 `$(var ...)` 占位符。`static/` 里其余参数是课程固定的。
+
+调参前要知道一个前提：全局路径来自 [`exercises/planner.py`](../../exercises/planner.py) 的 A*，规则是“先步数最少，步数相同时再比代价和”。所以：
+- 路径**不会**主动远离墙，会贴着“不可通过区”的边缘走；
+- 膨胀代价主要决定两件事：哪些格子不可通过（≥ 253），以及控制器离墙多近时开始减速。
+
+### 4.1 `nav_tuning.yaml`
+
+| 参数 | 现值 | 影响 | REAL 建议 |
+|---|---|---|---|
+| `body_radius_m` + `body_clearance_m` | 0.13 + 0.02 | 方形占地的半宽（0.15 m）：代价地图里离墙比这更近不可通过；碰撞检测和 collision monitor 也用它 | 先实测机器人外形（E）。约束：**最窄门宽 / 2 − 半宽 ≥ 约 0.05 m**。门约 0.48 m 时半宽最多约 0.19，现值可以，**不要再加大 clearance**。方形占地原地转身时，角扫过的半径是 半宽 × √2 ≈ 0.21 m |
+| `obstacle_cost_radius_m` | 0.55 | 膨胀范围 | 半尺寸场地的走廊约 0.95 m，现值意味着整条走廊都在膨胀区内。建议 0.35–0.40，并按 §4.2 同步改盲搜的代价门槛 |
+| `obstacle_cost_decay_factor` | 3.0 | 代价随离墙距离衰减的快慢；RPP 的减速也用它 | 半径缩小时调到 4–5，让代价离墙稍远就降下来 |
+| `slowdown_distance_m` | 0.4 | 离障碍多近开始减速（必须 ≤ 膨胀半径） | 窄场地里机器人几乎总在 0.4 m 以内，会一直慢速爬行。建议 0.25 |
+| `max_speed_mps` | 0.18 | 最大线速度 | 第一次上机用 0.12–0.15：图像模糊少，建图更稳 |
+| `max_turn_rate_radps` | 0.5 | 最大角速度（`Spin` 行为、原地转向、velocity smoother 都用它） | 0.35–0.4，减少运动模糊和扫描匹配失败。**降低后要同时改 §4.3 的 `movement_time_allowance`** |
+| `path_lookahead_m` | 0.3 | 纯追踪的前视距离 | 过窄门时切角太多就降到 0.2–0.25；太小会左右摆 |
+| `goal_position_tolerance_m` / `goal_heading_tolerance_rad` | 0.10 / 0.15 | Nav2 判定“到了” | 真机常常到不了点时放宽到 0.12 / 0.20。必须**小于**盲搜的 `mission.position_tolerance_m 0.25` / `heading_tolerance_rad 0.35`，否则 Nav2 报成功、盲搜自己的到位检查却失败 |
+
+### 4.2 与盲搜代价门槛的耦合
 
 `coverage.candidate_max_cost` 和 `room.view_max_cost` 卡的是 **Nav2 代价值**（0–98），不是距离。代价和离墙距离的对应关系由 [`config/nav_tuning.yaml`](../../config/nav_tuning.yaml) 决定。现在两个都是 45，在 SIM 的膨胀设置下大约等于“离墙 ≥ 0.41 m”。
 
@@ -164,7 +188,28 @@
 
 注意：`slowdown_distance_m` 要保持 ≤ `obstacle_cost_radius_m`。
 
-无论选哪种，都在 RViz 里看一眼 `/global_costmap/costmap`：最窄的门中线必须 < 99（可通过）。门口位姿附近要有 ≤ `view_max_cost` 的格子。
+无论选哪种，都在 RViz 里看一眼 `/global_costmap/costmap`：最窄的门中线必须 < 99（话题里 0–100 的刻度，99 对应 Nav2 的 253，即不可通过）。门口位姿附近要有 ≤ `view_max_cost` 的格子。
+
+### 4.3 `static/nav2.yaml` 里值得注意的参数（改之前先问助教）
+
+| 参数 | 现值 | 为什么要注意 |
+|---|---|---|
+| `progress_checker.movement_time_allowance` | 10 s（要求 ≥ 0.05 m 位移） | 原地转向不算位移。角速度降到 0.3 rad/s 时，转 180° 约要 10.5 s，会被判“卡住”而导航失败。降角速度时把它加到 15–20 s |
+| RPP `max_allowed_time_to_collision_up_to_carrot` | 1.0 s | 窄门、窄房间里可能频繁“预计碰撞”而停下 |
+| `collision_monitor` 的 Stop 多边形 | 等于占地，提前 1.0 s 停 | 停车位离后墙很近时，接近过程会被减速到停。`room.back_clearance` 不要小于 占地半宽 + 约 0.1 m |
+| 代价地图 `resolution` | 0.05（全局） | 盲搜代码默认地图分辨率是 0.05（`CameraCoverage(0.05, ...)`），**不要改** |
+| 行为树 [`student_navigation.xml`](../../config/static/student_navigation.xml) | 只有“规划 → 跟随”，没有恢复 | 恢复由盲搜自己做（`recovery` 节），Nav2 失败会直接返回，这是预期行为 |
+
+[`config/amcl_tuning.yaml`](../../config/amcl_tuning.yaml) 在盲搜里用不到：`make mapping` 会停掉 AMCL。
+
+### 4.4 调整顺序
+
+1. 测量机器人外形、最窄的门和走廊（A1、A2、E）。
+2. 定占地和膨胀：`body_*`、`obstacle_cost_radius_m`、`obstacle_cost_decay_factor`、`slowdown_distance_m`。
+3. `make mapping` + `make nav`，在 RViz 里看 `/global_costmap/costmap`：最窄门的中线能否通过，门外有没有满足 `view_max_cost` 的格子。
+4. 按 §4.2 的代价曲线重算 `candidate_max_cost` / `view_max_cost`。
+5. 降速，同时调大 `movement_time_allowance`。
+6. 用 RViz 的 2D Goal Pose 发 5–10 个单点目标，用 `make pose` 记录到点误差（E1），再定两组容差。
 
 ---
 
@@ -247,12 +292,13 @@ PnP 的**方向**和**朝向**与牌子尺寸无关，只有**距离**随尺寸�
 ## 8. 推荐的上车流程
 
 1. **测量**：按 §1 填好记录表。B1、C1–C4、A1–A3 最重要。
-2. **改参数**：先改 P0（§2），再按测量值改 §3、§4、§5。改过的值和原因写进提交说明，方便回退。
+2. **改参数**：先改 P0（§2），再按测量值改 §3、§4（Nav2）、§5。改过的值和原因写进提交说明，方便回退。
 3. **只开相机**：`make decode` + `make check`。在门口、走廊几个典型位置确认能读到每块牌子。顺便做 C5：比对 PnP 距离和卷尺距离，误差 > 5% 时先回头查 B1 和内参。
-4. **建一张图**：`make mapping`，teleop 慢速跑一圈，在 RViz 里检查门宽和墙是否完整（D4）、`/global_costmap` 里窄门能否通过（§4）。
-5. **第一次自主运行**：`USE_SIM_TIME=false make blind`，同时开 RViz 看 `/<robot>/blind/debug` 标记（门口、停车位、目标点）。全程有人看着，随时准备按停。
-6. **看结果文件** `blind/results/blind_*.json`：
+4. **建一张图**：`make mapping`，teleop 慢速跑一圈，在 RViz 里检查门宽和墙是否完整（D4）。
+5. **只开导航**：`make nav`，按 §4.4 检查代价地图，发几个单点目标（穿过最窄的门、进出最小的房间），确认到点误差和转身都正常。
+6. **第一次自主运行**：`USE_SIM_TIME=false make blind`，同时开 RViz 看 `/<robot>/blind/debug` 标记（门口、停车位、目标点）。全程有人看着，随时准备按停。
+7. **看结果文件** `blind/results/blind_*.json`：
    - `stops[].tier`：全是 `safety-net/...` 说明房间没被切出来，回去查 `pocket_opening_radius`、`room_min_area`、`pocket_min_area`。
    - `entrances.*.door_from_sign_m`：应接近实测的房间深度。偏很多说明牌子位置偏了（查 B1、内参），或者 `side_cap` 不合适。
    - `park.sensor_check`：`lidar_range_m` 和 `camera_range_m` 的差，直接反映 PnP 的距离偏差。
-7. **一次只改一类参数**，再跑。
+8. **一次只改一类参数**，再跑。
