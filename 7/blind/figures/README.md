@@ -29,12 +29,12 @@
 
 ## 修改和重新生成
 
-每张图由旁边同名的 `.py` 画出，共用 [`flowchart.py`](flowchart.py)，只需要 matplotlib。修改后运行：
+每张图一个文件夹（如 `level3_code/calls_go/`），里面是画图脚本 `.py` 和它画出的 `.png`、`.pdf`。所有脚本共用 [`flowchart.py`](flowchart.py)，只需要 matplotlib。修改后运行：
 
 ```bash
 python3 blind/figures/render.py                 # 全部
 python3 blind/figures/render.py level2          # 只画 level2_phases
-python3 blind/figures/level3_code/calls_go.py   # 只画一张
+python3 blind/figures/level3_code/calls_go/calls_go.py   # 只画一张
 ```
 
-每个脚本会在旁边写出 `.png`（供 README 使用）和 `.pdf`（供报告使用）。
+每个脚本会在自己的文件夹里写出 `.png`（供 README 使用）和 `.pdf`（供报告使用）。

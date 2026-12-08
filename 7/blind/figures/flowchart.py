@@ -172,4 +172,4 @@ class Flow:
         for ext, kw in (("png", {"dpi": 200}), ("pdf", {})):
             self.fig.savefig(f"{out}.{ext}", **kw)
         plt.close(self.fig)
-        print(f"{out.parent.name}/{out.name}.png, .pdf")
+        print(f"{out.relative_to(Path(__file__).resolve().parent)}.png, .pdf")

@@ -4,7 +4,7 @@
 
 ## 1. EXPLORE 主循环
 
-![explore](explore.png)
+![explore](explore/explore.png)
 
 - 开始先原地转一圈（4 × 90°），得到第一张地图，相机也先看一圈。
 - 之后每一轮只做一件事，严格按优先级：
@@ -19,7 +19,7 @@
 
 ## 2. 确认一个入口
 
-![confirm_entrance](confirm_entrance.png)
+![confirm_entrance](confirm_entrance/confirm_entrance.png)
 
 - 牌子的位置来自相机 PnP（多次观测的稳健平均）。朝向优先用地图上墙的法向，前提是它和相机估计的朝向相差不到 35°。
 - 从牌子沿朝向往外走，第一个侧面变开阔的位置就是门线；入口位姿在门外、正对牌子。
@@ -28,7 +28,7 @@
 
 ## 3. PARK
 
-![park](park.png)
+![park](park/park.png)
 
 - 必须恰好有一个房间是 `target_fruit`。
 - 回到门口后先重新读一次牌子，确认没走错房间。
@@ -38,7 +38,7 @@
 
 ## 4. 后台：每一帧图像
 
-![perception](perception.png)
+![perception](perception/perception.png)
 
 在两个阶段中一直运行，产出三样东西，前面几张图都要用：
 
