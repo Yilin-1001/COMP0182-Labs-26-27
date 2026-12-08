@@ -93,6 +93,8 @@ class MarkerTrack:
     label: str | None
     observations: list = field(default_factory=list)
     max_keep: int = 200
+    max_distance: float = 3.5     # observations used by estimate()
+    max_view_deg: float = 60.0
 
     def add(self, obs: MarkerObservation):
         self.observations.append(obs)
@@ -101,7 +103,10 @@ class MarkerTrack:
             self.observations.sort(key=lambda o: o.distance + o.view_angle_deg / 30.0)
             del self.observations[self.max_keep // 2:]
 
-    def good(self, max_distance=3.5, max_view_deg=60.0, still_only=False):
+    def good(self, max_distance=None, max_view_deg=None, still_only=False):
+        """Observations within range and view angle (default: this track's limits)."""
+        max_distance = self.max_distance if max_distance is None else max_distance
+        max_view_deg = self.max_view_deg if max_view_deg is None else max_view_deg
         return [o for o in self.observations
                 if o.distance <= max_distance and o.view_angle_deg <= max_view_deg
                 and (o.still or not still_only)]

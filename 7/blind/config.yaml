@@ -24,19 +24,47 @@ coverage:                                # question 3: camera-aware search
   room_look_min_gain: 8.0                # a room is worth a look if this much is unseen
   room_min_area: 0.5                     # (scale) m^2; smaller pockets are not rooms
   room_match_radius: 0.8                 # (scale) same room across map updates
+  pocket_min_area: 0.15                  # (scale) m^2; smaller pockets are slivers and dropped
+  blacklist_radius: 0.35                 # (scale) no stop this close to one that failed
+  min_range: 0.25                        # walls nearer than this do not count as seen
+
+vision:                                  # which PnP observations count
+  sighted_max_distance: 4.0              # a sign is "sighted" (go and confirm it) within this range
+  sighted_max_view_deg: 75.0             # and at most this far off frontal
+  estimate_max_distance: 3.5             # observations used for the sign's position and facing
+  estimate_max_view_deg: 60.0
+  wall_facing_agree_deg: 35.0            # use the map's wall normal as facing if it agrees with PnP
 
 room:                                    # questions 1 and 2
   side_cap: 2.0                          # (scale) lateral free run that means "corridor"
+  near_wall_t: 0.30                      # (scale) this close to the sign is still its wall: no door line
+  door_sustain: 0.10                     # the side must stay open this far to be the door line
+  width_jump: 0.40                       # (scale) fallback door line: free width this much over the back
+  back_window: [0.2, 0.7]                # (scale) fallback: back-wall width measured here; door beyond it
   outside_margin: 0.45                   # entrance stop: this far outside the door line
   min_outside: 0.30
   max_outside: 1.00
   max_view_angle_deg: 20.0
+  view_min_distance: 0.8                 # (scale) entrance stop: distance from the sign
+  view_max_distance: 3.0
+  view_max_lateral: 0.30                 # (scale) entrance stop: offset from the room axis
   view_max_cost: 45
   back_clearance: 0.45                   # parking: robot centre from the back wall
   door_clearance: 0.30                   # parking: robot centre inside the door line
   side_clearance: 0.30
+  park_max_lateral: 0.40                 # (scale) parking: offset from the room axis
+  park_min_from_view: 0.30               # parking: at least this far from the entrance stop
   fallback_view_distance: 2.0            # used only when no door line is found
   fallback_park_from_wall: 0.8
+
+park:                                    # camera + LiDAR check of the sign before parking
+  lidar_half_width_deg: 3.0              # LiDAR beams within this of the camera bearing
+  lidar_agree_m: 0.30                    # use the LiDAR range when camera and LiDAR agree this well
+
+recovery:                                # getting clear of a wall before a retry
+  wall_clearance: 0.30                   # escape until the nearest LiDAR return is this far
+  touch_distance: 0.22                   # nearer than this counts as touching the wall
+  backup_m: 0.15                         # Nav2 BackUp distance
 
 mission:
   search_timeout_s: 900

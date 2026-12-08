@@ -121,7 +121,7 @@
 |---|---|---|---|---|
 | `coverage.pocket_opening_radius` | 0.6 | 开运算圆盘半径：分走廊和房间 | `w_door/2 < r < w_corr/2`，取中间。太小：圆盘能进门，房间被并进走廊；太大：走廊断开 | 0.30–0.35 |
 | `coverage.room_min_area` | 0.5 | 口袋多大才算房间 | 小于最小房间切出来的口袋面积，约 `w_room × (d_room − r)`；大于门边碎片 | 0.12–0.15 |
-| `pocket_min_area`（**代码里**，§7） | 0.15 | 比它小的口袋直接丢掉 | 要明显小于 `room_min_area` | 0.04 |
+| `coverage.pocket_min_area` | 0.15 | 比它小的口袋直接丢掉 | 要明显小于 `room_min_area` | 0.04 |
 | `coverage.room_match_radius` | 0.8 | 地图变化后，中心多近算同一个房间 | `< s_room / 2` | 0.35–0.40 |
 | `coverage.candidate_spacing` | 0.20 | 候选站位间距 | 场地小，可以更密；计算量约与 1/间距² 成正比 | 0.10–0.15 |
 | `room.side_cap` | 2.0 | 侧向能走多远就认为“出门到走廊了” | 大于房间里侧向最长自由距离（≈ `w_room` 减去牌子到侧墙的距离），小于门外沿走廊方向的自由距离 | 1.0 |
@@ -184,7 +184,7 @@
 | `coverage.fov_fraction` | 0.8 | 画面边缘识别不稳（畸变、模糊）时调小 |
 | `coverage.min_gain` | 2.0 | 约等于“板子在 `max_range` 处张开的角度 ÷ 2°”，用 B2 板子边长算 |
 
-`sighted()` 的 4 m / 75°、`MarkerTrack.good()` 的 3.5 m / 60° 写死在代码里（§7）。如果 C3/C4 的实测值明显更小，这两组也应该跟着降，否则会把读不清的远处观测也当作“看清了”。
+`vision.sighted_max_*`（4 m / 75°）和 `vision.estimate_max_*`（3.5 m / 60°）见 §7。如果 C3/C4 的实测值明显更小，这两组也应该跟着降，否则会把读不清的远处观测也当作“看清了”。
 
 ### 5.3 时序
 
@@ -209,29 +209,38 @@ PnP 的**方向**和**朝向**与牌子尺寸无关，只有**距离**随尺寸�
 
 ## 6. 雷达与建图（P2）
 
-- **D2 有缺点时**（黑色牌子吸收红外）：PARK 的 `lidar_range_towards()` 在 ±3° 内只要不足 2 个有效点就返回 None，只用相机位置。牌子处缺点严重的话，可以把 ±3° 放宽到 ±5°，扫到牌子两侧的墙。这是代码常数，见 §7。
+- **D2 有缺点时**（黑色牌子吸收红外）：PARK 的 `lidar_range_towards()` 在 ±3° 内只要不足 2 个有效点就返回 None，只用相机位置。牌子处缺点严重的话，可以把 `park.lidar_half_width_deg` 从 3° 放宽到 5°，扫到牌子两侧的墙。
 - **D4 地图把门画窄**：`pocket_opening_radius` 的下限要按**地图上**的门宽算，不要用卷尺量的门宽。
 - RTAB-Map 的 `Grid/RangeMax: 3.5`（[`config/static/rtabmap.yaml`](../../config/static/rtabmap.yaml)）对小场地足够，不用改。
 
 ---
 
-## 7. 写死在代码里的常数
+## 7. 原先写死在代码里、现已移进 `config.yaml` 的参数
 
-这些不在 `config.yaml` 里，要改代码才能调。建议先把标 ★ 的几项挪进 `config.yaml`。
+下面这些原来是代码里的字面量，现在都放进了 [`blind/config.yaml`](../../blind/config.yaml)，默认值与原来相同，SIM 行为不变。
 
-| 常数 | 位置 | 当前值 | 为什么 REAL 可能要改 |
+| 配置项 | 默认值 | 作用 | REAL 为什么可能要改 |
 |---|---|---|---|
-| ★ `pocket_min_area` | `CoverageSettings`（[`coverage.py`](../../blind/coverage.py)），`blind_search.py` 构造时没传 | 0.15 m² | 半尺寸场地里最小房间的口袋可能 < 0.15 m²，会被**直接丢掉**，Room look 永远看不到它 |
-| ★ `blacklist_radius` | 同上 | 0.35 m | 场地缩小后，一次失败就拉黑一大片 |
-| `min_range` | 同上 | 0.25 m | 一般不用改 |
-| ★ “看清了”：距离 / 斜视角 | `sighted()`（[`blind_search.py`](../../blind/blind_search.py)） | 4.0 m / 75° | 应和 C3/C4 实测值一致 |
-| 估计用观测：距离 / 斜视角 | `MarkerTrack.good()`（[`vision.py`](../../blind/vision.py)） | 3.5 m / 60° | 同上 |
-| 墙面法向与 PnP 朝向的一致阈值 | `marker_geometry()` | 35° | 一般不用改 |
-| ★ LiDAR 取距离的角度窗 / 一致阈值 | `lidar_range_towards()` / `phase_park()` | ±3° / 0.3 m | 见 §5.4、§6 |
-| 门框线判定 | `room_profile()`（[`room_geometry.py`](../../blind/room_geometry.py)） | 持续 0.10 m；t > 0.3 m；宽度跳变 0.4 m；参考段 0.2–0.7 m | 房间深度只有约 0.85 m 时，参考段和 “t > 0.7” 的回退条件可能不成立 |
-| 门口位姿：最小距离 / 横向偏移 | `view_pose()` | ≥ 0.8 m / ±0.3 m | 小场地可降到 0.6 m / ±0.15 m |
-| 停车：横向范围 / 离门口位姿最小距离 | `park_pose()` | ±0.4 m / 0.3 m | 房间宽约 0.5 m 时 ±0.4 没有意义，可降到 ±0.15 |
-| 贴墙脱困 | `escape_from_wall()` | 0.30 m / 0.22 m | 窄房间里可能一直判定“贴墙” |
+| `coverage.pocket_min_area` | 0.15 m² | 比它小的口袋直接丢掉 | 半尺寸场地里最小房间的口袋可能 < 0.15 m²，会被**直接丢掉**，Room look 永远看不到它（起点 0.04） |
+| `coverage.blacklist_radius` | 0.35 m | 失败站位周围多大范围不再选 | 场地缩小后，一次失败就拉黑一大片（起点 0.20） |
+| `coverage.min_range` | 0.25 m | 比这更近的墙不算“看过” | 一般不用改 |
+| `vision.sighted_max_distance` / `sighted_max_view_deg` | 4.0 m / 75° | 多近、多正算“看清了”（触发确认、打断导航） | 应和 C3/C4 实测值一致 |
+| `vision.estimate_max_distance` / `estimate_max_view_deg` | 3.5 m / 60° | 哪些观测参与牌子位置、朝向的估计 | 同上，通常略严于上一行 |
+| `vision.wall_facing_agree_deg` | 35° | 墙面法向与 PnP 朝向相差多少以内，才用墙面法向 | 一般不用改 |
+| `room.near_wall_t` | 0.30 m | 离牌子这么近仍算后墙，门框线不会出现在这里 | 房间很浅时可降到 0.20 |
+| `room.door_sustain` | 0.10 m | 一侧要连续打开这么长才算门框线 | 地图噪声大时加大到 0.15 |
+| `room.width_jump` / `room.back_window` | 0.40 m / [0.2, 0.7] m | 回退判定：宽度比后墙处宽多少算出门；后墙宽度在哪一段测 | 房间深度只有约 0.85 m 时，[0.2, 0.7] 太靠前，改成约 [0.1, 0.4]、跳变 0.25 |
+| `room.view_min_distance` / `view_max_distance` | 0.8 / 3.0 m | 门口位姿离牌子的距离范围 | 小场地可降到 0.6 |
+| `room.view_max_lateral` | 0.30 m | 门口位姿偏离房间轴线的范围 | 门只有约 0.5 m 宽时降到 0.15 |
+| `room.park_max_lateral` | 0.40 m | 停车位偏离轴线的范围 | 房间宽约 0.5 m 时降到 0.15 |
+| `room.park_min_from_view` | 0.30 m | 停车位离门口位姿至少多远 | 一般不用改 |
+| `park.lidar_half_width_deg` | 3° | PARK 时沿相机方向取 LiDAR 距离的角度窗 | 牌子处 LiDAR 缺点严重（D2）时放宽到 5° |
+| `park.lidar_agree_m` | 0.30 m | 相机与 LiDAR 距离相差多少以内用 LiDAR | 见 §5.4 |
+| `recovery.wall_clearance` | 0.30 m | 脱困时退到离最近障碍多远 | 窄房间里可能永远达不到，降到 0.22–0.25 |
+| `recovery.touch_distance` | 0.22 m | 比这更近算“贴墙” | 应略大于机器人中心到外壳的距离 |
+| `recovery.backup_m` | 0.15 m | Nav2 BackUp 后退距离 | 一般不用改 |
+
+仍留在代码里的只有超时、脱困时的内部速度这类与场地尺寸无关的实现细节。
 
 ---
 

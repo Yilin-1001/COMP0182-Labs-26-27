@@ -81,7 +81,15 @@ def room_box(profile: RoomProfile) -> RoomBox | None:
 
 def room_profile(grid: Grid, marker, facing, *, t_start: float = 0.10,
                  t_max: float = 4.0, step: float = 0.05, side_cap: float = 2.0,
-                 sustain: float = 0.10) -> RoomProfile:
+                 sustain: float = 0.10, near_wall_t: float = 0.30, width_jump: float = 0.40,
+                 back_window=(0.2, 0.7)) -> RoomProfile:
+    """Free extent left and right along the sign's axis, and the door line.
+
+    near_wall_t: closer to the sign than this is still its wall (no door line there).
+    The door line is the first t where one side reaches side_cap for ``sustain`` m;
+    failing that, where the free width exceeds the width measured in ``back_window``
+    by ``width_jump``.
+    """
     marker = np.asarray(marker, dtype=float)
     facing = np.asarray(facing, dtype=float)
     facing = facing / np.linalg.norm(facing)
@@ -94,7 +102,7 @@ def room_profile(grid: Grid, marker, facing, *, t_start: float = 0.10,
         c = marker + t * facing
         v = grid.value(*c)
         if v < 0 or v >= grid.occupied_threshold:
-            if t < 0.3:  # still hugging the wall the marker hangs on
+            if t < near_wall_t:  # still hugging the wall the marker hangs on
                 continue
             break
         dist, kind, *_ = cast_rays(grid, c[0], c[1], [left_angle, right_angle], side_cap)
@@ -114,18 +122,18 @@ def room_profile(grid: Grid, marker, facing, *, t_start: float = 0.10,
     need = max(1, int(round(sustain / step)) + 1)
     opened = np.maximum(left, right) >= side_cap - 1e-6
     for i in range(len(t_arr) - need + 1):
-        if t_arr[i] > 0.3 and opened[i:i + need].all():
+        if t_arr[i] > near_wall_t and opened[i:i + need].all():
             profile.t_door, profile.method = float(t_arr[i]), "side_opens"
             return profile
 
     # fallback: the free width jumps well beyond the width near the back wall
     width = left + right
-    near_back = (t_arr >= 0.2) & (t_arr <= 0.7)
+    near_back = (t_arr >= back_window[0]) & (t_arr <= back_window[1])
     if near_back.any():
         reference = float(np.median(width[near_back]))
-        jumped = width > reference + 0.4
+        jumped = width > reference + width_jump
         for i in range(len(t_arr) - need + 1):
-            if t_arr[i] > 0.7 and jumped[i:i + need].all():
+            if t_arr[i] > back_window[1] and jumped[i:i + need].all():
                 profile.t_door, profile.method = float(t_arr[i]), "width_jump"
                 return profile
     return profile
@@ -143,6 +151,16 @@ def rooms_left_to_right(signs) -> list:
     return sorted(signs, key=lambda k: float(np.dot(np.asarray(signs[k][0], float), left)), reverse=True)
 
 
+def _lateral_offsets(max_lateral, step):
+    """0, +step, -step, +2 step, ... up to max_lateral (nearest the axis first)."""
+    out = [0.0]
+    k = 1
+    while k * step <= max_lateral + 1e-9:
+        out += [round(k * step, 6), -round(k * step, 6)]
+        k += 1
+    return out
+
+
 def _pose_facing(point, target):
     return (float(point[0]), float(point[1]),
             math.atan2(target[1] - point[1], target[0] - point[0]))
@@ -152,11 +170,12 @@ def view_pose(grid: Grid, costmap: Grid, profile: RoomProfile, *,
               outside_margin: float = 0.45, min_outside: float = 0.30,
               max_outside: float = 1.0, min_distance: float = 0.8,
               max_distance: float = 3.0, max_view_angle_deg: float = 20.0,
-              max_cost: int = 45, fallback_distance: float = 2.0, exclude=None):
+              max_cost: int = 45, fallback_distance: float = 2.0, exclude=None,
+              max_lateral: float = 0.30, lateral_step: float = 0.10):
     """Entrance stop: on the room axis just outside the door, facing the sign.
 
     Returns ``(x, y, yaw)`` or None. ``exclude`` lists (x, y) points to avoid
-    (views that already failed).
+    (views that already failed). Offsets from the axis go up to ``max_lateral``.
     """
     m = profile.marker
     if profile.t_door is not None:
@@ -168,7 +187,7 @@ def view_pose(grid: Grid, costmap: Grid, profile: RoomProfile, *,
     lo, hi = max(lo, min_distance), min(hi, max_distance)
     best = None
     for d in np.arange(lo, hi + 1e-9, 0.05):
-        for e in (0.0, 0.1, -0.1, 0.2, -0.2, 0.3, -0.3):
+        for e in _lateral_offsets(max_lateral, lateral_step):
             if math.degrees(math.atan2(abs(e), d)) > max_view_angle_deg:
                 continue
             p = profile.point(d, e)
@@ -190,7 +209,7 @@ def view_pose(grid: Grid, costmap: Grid, profile: RoomProfile, *,
 def park_pose(grid: Grid, costmap: Grid, profile: RoomProfile, view=None, *,
               back_clearance: float = 0.45, door_clearance: float = 0.30,
               side_clearance: float = 0.30, min_from_view: float = 0.30,
-              fallback_from_wall: float = 0.8):
+              fallback_from_wall: float = 0.8, max_lateral: float = 0.40):
     """Parking stop inside the room on (or near) its axis, facing the sign.
 
     LiDAR/map method: between ``back_clearance`` from the back wall and
@@ -213,7 +232,7 @@ def park_pose(grid: Grid, costmap: Grid, profile: RoomProfile, view=None, *,
     best = None
     for t in np.arange(lo, hi + 1e-9, 0.05):
         left, right = profile.extents_at(t)
-        for e in np.arange(-0.4, 0.401, 0.05):
+        for e in np.arange(-max_lateral, max_lateral + 1e-3, 0.05):
             # stay at least side_clearance from both side walls at this depth
             if left - e < side_clearance or right + e < side_clearance:
                 continue

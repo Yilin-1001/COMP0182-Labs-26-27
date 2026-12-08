@@ -114,7 +114,9 @@ class BlindSearch(Node):
             unknown_weight=c["unknown_weight"], travel_weight=c["travel_weight"],
             min_gain=c["min_gain"], pocket_opening_radius=c["pocket_opening_radius"],
             pocket_wall_weight=c["pocket_wall_weight"], room_look_min_gain=c["room_look_min_gain"],
-            room_min_area=c["room_min_area"], room_match_radius=c["room_match_radius"]))
+            room_min_area=c["room_min_area"], room_match_radius=c["room_match_radius"],
+            pocket_min_area=c["pocket_min_area"], blacklist_radius=c["blacklist_radius"],
+            min_range=c["min_range"]))
 
         self.lock = threading.RLock()
         self.grid: Grid | None = None
@@ -122,7 +124,7 @@ class BlindSearch(Node):
         self.twist = (0.0, 0.0)
         self.camera_matrix = None
         self.dist_coeffs = None
-        self.tracks = {mid: MarkerTrack(mid, label) for mid, label in self.key.items()}
+        self.tracks = {mid: self.new_track(mid, label) for mid, label in self.key.items()}
         self.frames: deque[Frame] = deque(maxlen=90)
         self.last_seen_ns: dict[int, int] = {}
         self.confirm_attempts: dict[int, int] = {}
@@ -254,12 +256,19 @@ class BlindSearch(Node):
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         return p.x, p.y, yaw
 
+    def new_track(self, mid, label, observations=()):
+        v = self.cfg["vision"]
+        return MarkerTrack(mid, label, list(observations), max_distance=v["estimate_max_distance"],
+                           max_view_deg=v["estimate_max_view_deg"])
+
     def confirmed(self, mid) -> bool:
         return mid in self.entrances
 
     def sighted(self, mid) -> bool:
         with self.lock:
-            return bool(self.tracks[mid].good(max_distance=4.0, max_view_deg=75.0))
+            v = self.cfg["vision"]
+            return bool(self.tracks[mid].good(max_distance=v["sighted_max_distance"],
+                                              max_view_deg=v["sighted_max_view_deg"]))
 
     def pending_id(self):
         """A sighted sign whose entrance is not confirmed yet (interrupts exploration travel)."""
@@ -387,10 +396,12 @@ class BlindSearch(Node):
         _, costmap, _ = self.snapshot()
         x, y, _ = self.robot_pose()
         near = self.nearest_obstacle()
-        return (costmap is not None and costmap.value(x, y) >= 99) or (near is not None and near[0] < 0.22)
+        touch = self.cfg["recovery"]["touch_distance"]
+        return (costmap is not None and costmap.value(x, y) >= 99) or (near is not None and near[0] < touch)
 
-    def escape_from_wall(self, clearance=0.30):
+    def escape_from_wall(self):
         """Turn away from the closest obstacle and creep clear of it with direct velocity commands."""
+        clearance = self.cfg["recovery"]["wall_clearance"]
         near = self.nearest_obstacle()
         if near is None:
             return False
@@ -427,7 +438,7 @@ class BlindSearch(Node):
         self.stop_robot()
         near = self.nearest_obstacle()
         self.log(f"Recovery: escaped to {near[0]:.2f} m from the nearest obstacle")
-        return near[0] >= 0.22
+        return near[0] >= self.cfg["recovery"]["touch_distance"]
 
     def recover(self):
         """The course BT has no recovery: get clear of the wall before retrying.
@@ -438,11 +449,12 @@ class BlindSearch(Node):
         if self.footprint_blocked():
             return self.escape_from_wall()
         goal = BackUp.Goal()
-        goal.target.x = 0.15
+        backup = float(self.cfg["recovery"]["backup_m"])
+        goal.target.x = backup
         goal.speed = 0.05
         goal.time_allowance = DurationMsg(sec=10)
         if self._behaviour(self.backup_client, goal, 15.0):
-            self.log("Recovery: backed up 0.15 m")
+            self.log(f"Recovery: backed up {backup:.2f} m")
             return True
         if self.rotate_by(math.pi / 2):
             self.log("Recovery: back-up failed; quarter turn done")
@@ -466,7 +478,7 @@ class BlindSearch(Node):
             track = self.tracks[mid]
             est = None
             if since_ns is not None:
-                fresh = MarkerTrack(mid, track.label, [o for o in track.observations
+                fresh = self.new_track(mid, track.label, [o for o in track.observations
                                                        if o.stamp_ns >= since_ns and o.still])
                 if len(fresh.observations) >= 3:
                     est = fresh.estimate()
@@ -477,11 +489,11 @@ class BlindSearch(Node):
         facing = facing_pnp
         wall = wall_facing(grid, xy[0], xy[1], toward=cam)
         source = "pnp"
-        if wall is not None and np.degrees(np.arccos(np.clip(np.dot(wall, facing_pnp), -1, 1))) < 35:
+        if wall is not None and np.degrees(np.arccos(np.clip(np.dot(wall, facing_pnp), -1, 1))) < self.cfg["vision"]["wall_facing_agree_deg"]:
             facing, source = wall, "wall"
         return xy, facing, source, n
 
-    def lidar_range_towards(self, xy, half_width_deg=3.0):
+    def lidar_range_towards(self, xy, half_width_deg):
         """Median live LiDAR range in the direction of map point xy (None if unavailable)."""
         scan = self.scan
         if scan is None:
@@ -544,16 +556,18 @@ class BlindSearch(Node):
         xy, facing, source, n = self.marker_geometry(mid, grid, since_ns)
         if marker_xy is not None:
             xy = np.asarray(marker_xy)
-        profile = room_profile(grid, xy, facing, side_cap=r["side_cap"])
+        profile = room_profile(grid, xy, facing, side_cap=r["side_cap"], sustain=r["door_sustain"],
+                               near_wall_t=r["near_wall_t"], width_jump=r["width_jump"],
+                               back_window=tuple(r["back_window"]))
+        common = dict(max_view_angle_deg=r["max_view_angle_deg"], max_cost=r["view_max_cost"],
+                      fallback_distance=r["fallback_view_distance"], exclude=list(exclude),
+                      min_distance=r["view_min_distance"], max_distance=r["view_max_distance"],
+                      max_lateral=r["view_max_lateral"])
         view = view_pose(grid, costmap, profile, outside_margin=r["outside_margin"],
-                         min_outside=r["min_outside"], max_outside=r["max_outside"],
-                         max_view_angle_deg=r["max_view_angle_deg"], max_cost=r["view_max_cost"],
-                         fallback_distance=r["fallback_view_distance"], exclude=list(exclude))
+                         min_outside=r["min_outside"], max_outside=r["max_outside"], **common)
         if view is None and profile.t_door is not None:
             # no safe stop just outside the detected door: any safe stop on the sign axis
-            view = view_pose(grid, costmap, replace(profile, t_door=None),
-                             max_view_angle_deg=r["max_view_angle_deg"], max_cost=r["view_max_cost"],
-                             fallback_distance=r["fallback_view_distance"], exclude=list(exclude))
+            view = view_pose(grid, costmap, replace(profile, t_door=None), **common)
         return grid, costmap, profile, view, source, n
 
     def observation_count(self, mid):
@@ -714,12 +728,12 @@ class BlindSearch(Node):
         grid, _, _ = self.snapshot()
         cam_xy, facing, source, _ = self.marker_geometry(mid, grid, since_ns=arrived_ns)
         fused_xy, lidar = cam_xy, None
-        measured_range = self.lidar_range_towards(cam_xy)
+        measured_range = self.lidar_range_towards(cam_xy, self.cfg["park"]["lidar_half_width_deg"])
         if measured_range is not None:
             rng, origin, bearing = measured_range
             cam_range = math.hypot(cam_xy[0] - origin[0], cam_xy[1] - origin[1])
             lidar = {"lidar_range_m": round(rng, 3), "camera_range_m": round(cam_range, 3)}
-            if abs(rng - cam_range) <= 0.3:
+            if abs(rng - cam_range) <= self.cfg["park"]["lidar_agree_m"]:
                 fused_xy = np.array([origin[0] + rng * math.cos(bearing), origin[1] + rng * math.sin(bearing)])
             else:
                 self.get_logger().warning(f"PARK: LiDAR {rng:.2f} m and camera {cam_range:.2f} m disagree; "
@@ -727,7 +741,8 @@ class BlindSearch(Node):
         grid, costmap, profile, _, _, _ = self.entrance_plan(mid, since_ns=arrived_ns, marker_xy=fused_xy)
         park, method = park_pose(grid, costmap, profile, view, back_clearance=r["back_clearance"],
                                  door_clearance=r["door_clearance"], side_clearance=r["side_clearance"],
-                                 fallback_from_wall=r["fallback_park_from_wall"])
+                                 fallback_from_wall=r["fallback_park_from_wall"],
+                                 max_lateral=r["park_max_lateral"], min_from_view=r["park_min_from_view"])
         if park is None:
             raise MissionError(f"No safe parking pose inside {room}")
         self.debug_poses["park"] = park
