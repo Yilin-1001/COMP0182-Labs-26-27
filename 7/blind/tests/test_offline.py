@@ -17,7 +17,7 @@ sys.path[:0] = [str(LAB / "blind"), str(LAB / "scripts")]
 
 from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
 from grid import Grid, inflate, line_of_sight, wall_facing  # noqa: E402
-from room_geometry import park_pose, room_profile, rooms_left_to_right, view_pose  # noqa: E402
+from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 import spawn  # noqa: E402
 from sim_assets import arena_pose_to_world, load_task  # noqa: E402
 
@@ -133,6 +133,63 @@ def simulated_detection(grid, pose, marker, facing, *, hfov=math.pi / 3,
             and view <= max_view_deg and line_of_sight(grid, (x, y), marker))
 
 
+class LiveMap:
+    """The SIM map as SLAM builds it: only cells the LiDAR has swept are known.
+
+    progressive=False is the whole map from the start (the earlier tests). With
+    progressive=True, rooms only become room-like pockets once they are mapped,
+    as in a real run, so most stops come from the safety net.
+    """
+    LIDAR_RANGE = 3.5
+    ANGLES = np.radians(np.arange(0.0, 360.0, 1.0))
+
+    def __init__(self, progressive: bool):
+        self.truth, self.progressive = SimArena.grid, progressive
+        self.known = np.zeros(self.truth.data.shape, dtype=bool)
+        self._grid = self._costmap = None
+
+    def scan(self, x, y):
+        if not self.progressive:
+            return
+        t = self.truth
+        r = np.arange(t.resolution / 2, self.LIDAR_RANGE + 1e-9, t.resolution / 2)
+        ix, iy = t.to_cell(x + np.cos(self.ANGLES)[:, None] * r, y + np.sin(self.ANGLES)[:, None] * r)
+        inside = t.inside(ix, iy)
+        vals = np.full(ix.shape, -1, dtype=np.int16)
+        vals[inside] = t.data[iy[inside], ix[inside]]
+        block = (vals >= t.occupied_threshold) | (vals < 0)
+        first = np.where(block.any(axis=1), block.argmax(axis=1), len(r) - 1)
+        swept = (np.arange(len(r))[None, :] <= first[:, None]) & inside & (vals >= 0)  # free run + hit
+        if not self.known[iy[swept], ix[swept]].all():
+            self.known[iy[swept], ix[swept]] = True
+            self._grid = self._costmap = None
+
+    @property
+    def grid(self):
+        if not self.progressive:
+            return SimArena.grid
+        if self._grid is None:
+            t = self.truth
+            self._grid = Grid(np.where(self.known, t.data, -1).astype(np.int16), t.resolution,
+                              t.origin_x, t.origin_y)
+        return self._grid
+
+    @property
+    def costmap(self):
+        if not self.progressive:
+            return SimArena.costmap
+        if self._costmap is None:
+            self._costmap = inflate(self.grid)
+        return self._costmap
+
+
+def in_fruit_room(xy, marker, facing, door=1.68, half_width=0.6):
+    """True when xy stands on the floor of the room whose sign is (marker, facing): true SIM geometry."""
+    d = np.asarray(xy) - marker
+    depth, lateral = float(d @ facing), float(d @ np.array([-facing[1], facing[0]]))
+    return 0.0 < depth < door and abs(lateral) < half_width
+
+
 class SearchTests(unittest.TestCase):
     """Simulated runs of the exploration phase (perfect localisation, simple camera).
 
@@ -141,18 +198,21 @@ class SearchTests(unittest.TestCase):
     goal_oriented=False is the earlier full camera-coverage search, for comparison.
     """
 
-    def run_search(self, start, goal_oriented=True, max_stops=30):
-        grid, costmap = SimArena.grid, SimArena.costmap
+    def run_search(self, start, goal_oriented=True, max_stops=30, progressive=False):
+        live = LiveMap(progressive)
+        truth = SimArena.grid
         markers = {mid: (station, m, n) for station, (mid, m, n) in SimArena.markers().items()}
-        coverage = CameraCoverage(grid.resolution, CoverageSettings())
+        coverage = CameraCoverage(truth.resolution, CoverageSettings())
         sighted, confirmed, stops = set(), {}, []
-        state = {"pose": tuple(start), "travelled": 0.0, "room_looks": []}
+        boxes = {}  # marker id -> RoomBox of a confirmed sign (the live node keeps the same)
+        state = {"pose": tuple(start), "travelled": 0.0, "room_looks": [], "explore": []}
 
         def look(pose):
-            coverage.mark(grid, *pose)
+            live.scan(pose[0], pose[1])
+            coverage.mark(live.grid, *pose)
             new = False
             for mid, (_, m, n) in markers.items():
-                if mid not in sighted and simulated_detection(grid, pose, m, n):
+                if mid not in sighted and simulated_detection(truth, pose, m, n):
                     sighted.add(mid)
                     new = True
             return new
@@ -196,11 +256,18 @@ class SearchTests(unittest.TestCase):
             if goal_oriented and pending:
                 mid = min(pending, key=lambda i: np.linalg.norm(markers[i][1] - state["pose"][:2]))
                 _, m, n = markers[mid]
-                view = view_pose(grid, costmap, room_profile(grid, m, n))
+                profile = room_profile(live.grid, m, n)
+                view = view_pose(live.grid, live.costmap, profile)
                 stops.append(("confirm", markers[mid][0]))
+                if view is None:
+                    failed.add(mid)
+                    continue
                 pose = drive(view, interrupt=False)
-                if view is not None and simulated_detection(grid, pose, m, n):
+                if simulated_detection(truth, pose, m, n):
                     confirmed[mid] = pose
+                    box = room_box(profile)
+                    if box is not None:
+                        boxes[mid] = box
                 else:
                     failed.add(mid)
                 continue
@@ -211,26 +278,31 @@ class SearchTests(unittest.TestCase):
             # a confirmed sign closes its room (the live node passes the same list)
             signs = [markers[mid][1:] for mid in confirmed] if goal_oriented else []
             if goal_oriented:
-                room = next_room_look(coverage, grid, costmap, state["pose"][:2], inspected, signs=signs)
+                room = next_room_look(coverage, live.grid, live.costmap, state["pose"][:2], inspected,
+                                      signs=signs)
                 if room is not None:
                     inspected.append(room.centroid)
                     stops.append(("room", round(room.gain)))
                     state["room_looks"].append((room.x, room.y))
+                    state["explore"].append(((room.x, room.y), set(confirmed)))
                     drive((room.x, room.y, room.yaw), interrupt=True)
                     continue
-            nxt = coverage.next_view(grid, costmap, state["pose"][:2], mode="all", signs=signs)
+            nxt = coverage.next_view(live.grid, live.costmap, state["pose"][:2], mode="all", signs=signs,
+                                     room_boxes=list(boxes.values()) if goal_oriented else ())
             if nxt is None:
                 break
             stops.append((nxt[5], round(nxt[3])))
+            state["explore"].append((nxt[:2], set(confirmed)))
             drive(nxt[:3], interrupt=goal_oriented)
         if not goal_oriented and len(confirmed) == len(markers):
             # the earlier design then toured every entrance (Room 1 -> 2 -> 3) to read the signs
             for mid in sorted(markers, key=lambda i: markers[i][0]):
                 _, m, n = markers[mid]
-                view = view_pose(grid, costmap, room_profile(grid, m, n))
+                view = view_pose(truth, SimArena.costmap, room_profile(truth, m, n))
                 stops.append(("tour", markers[mid][0]))
                 drive(view, interrupt=False)
         self.room_looks = state["room_looks"]
+        self.explore_stops = state["explore"]  # (xy, marker ids confirmed when it was chosen)
         return confirmed, stops, state["travelled"]
 
     def starts(self):
@@ -258,6 +330,26 @@ class SearchTests(unittest.TestCase):
             print(f"\nhidden seed {seed} start {np.round(start_arena, 2)}: {explore} explore + "
                   f"{len(stops) - explore} confirm stops, {travelled:.1f} m\n  {stops}")
             self.assertEqual(len(confirmed), 3, (seed, start_arena))
+
+    def all_starts(self):
+        hidden = [spawn.resolve_start("hidden", seed, SimArena.geometry, SimArena.task)[0] for seed in range(8)]
+        return self.starts() + hidden
+
+    def test_no_stop_inside_a_confirmed_room(self):
+        """Once a sign is confirmed its room holds nothing more to find: no exploration stop on its floor.
+
+        On the growing map the front half of a room counts as corridor for the pocket split,
+        so only the measured room box keeps the safety net out of it.
+        """
+        rooms = {mid: (m, n) for mid, m, n in SimArena.markers().values()}
+        for progressive in (False, True):
+            for start_arena in self.all_starts():
+                self.run_search(SimArena.world(start_arena), progressive=progressive)
+                for xy, confirmed in self.explore_stops:
+                    for mid in confirmed:
+                        self.assertFalse(in_fruit_room(xy, *rooms[mid]),
+                                         f"stop {np.round(xy, 2)} inside the confirmed room of id {mid} "
+                                         f"(start {np.round(start_arena, 2)}, progressive={progressive})")
 
     def test_room_looks_stay_outside_the_fruit_rooms(self):
         """A room-look stop never stands inside a fruit room (behind its door line)."""

@@ -119,6 +119,17 @@ def sign_rooms(grid: Grid, labels: np.ndarray, signs, t_min=0.1, t_max=1.0, step
     return found
 
 
+def room_box_mask(grid: Grid, boxes) -> np.ndarray:
+    """Cells on the floor of the given rooms (room_geometry.RoomBox: anything with .contains(x, y))."""
+    mask = np.zeros(grid.data.shape, dtype=bool)
+    if not boxes:
+        return mask
+    wx, wy = grid.to_world(*np.meshgrid(np.arange(grid.width), np.arange(grid.height)))
+    for box in boxes:
+        mask |= box.contains(wx, wy)
+    return mask
+
+
 class CameraCoverage:
     """Wall cells already inspected by the camera, keyed in world coordinates.
 
@@ -195,7 +206,8 @@ class CameraCoverage:
             keep &= np.hypot(wx - bx, wy - by) > s.blacklist_radius
         return wx[keep], wy[keep]
 
-    def next_view(self, grid: Grid, costmap: Grid, robot_xy, blacklist=(), mode="all", signs=()):
+    def next_view(self, grid: Grid, costmap: Grid, robot_xy, blacklist=(), mode="all", signs=(),
+                  room_boxes=()):
         """Best (x, y, yaw, gain, score, tier) stop, or None when nothing is left to see.
 
         mode "rooms" (goal-oriented): stops in the corridor only, and only the
@@ -210,6 +222,9 @@ class CameraCoverage:
         signs: (xy, facing) of confirmed signs. A room holds one sign, so the
         walls of a room whose sign is confirmed no longer count, and no stop is
         placed inside it.
+        room_boxes: the measured floors of those rooms (room_geometry.RoomBox).
+        The pocket split hands the front part of every room to the corridor, so
+        the pocket of a confirmed room misses its front half; the box covers it.
         """
         s = self.settings
         unseen = self.unseen_faces(grid)
@@ -220,6 +235,9 @@ class CameraCoverage:
         if signs:
             _, labels = cv2.connectedComponents(pockets.astype(np.uint8), connectivity=8)
             done = np.isin(labels, list(sign_rooms(grid, labels, signs)))
+        if len(room_boxes):
+            done |= room_box_mask(grid, room_boxes)
+        if done.any():
             unseen = unseen & ~(cv2.dilate(done.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
             if not unseen.any():
                 return None

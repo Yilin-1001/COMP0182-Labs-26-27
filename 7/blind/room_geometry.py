@@ -47,6 +47,38 @@ class RoomProfile:
         return float(self.left[i]), float(self.right[i])
 
 
+@dataclass
+class RoomBox:
+    """The floor of a room: from the marker's wall to the door line, side wall to side wall."""
+    marker: np.ndarray
+    facing: np.ndarray        # unit vector from the wall into the room
+    depth: float              # door line, metres from the marker
+    left: float               # free extent to the left of the axis inside the room
+    right: float
+
+    def contains(self, x, y) -> np.ndarray:
+        """True for points on the room floor (arrays or scalars)."""
+        dx, dy = np.asarray(x) - self.marker[0], np.asarray(y) - self.marker[1]
+        t = dx * self.facing[0] + dy * self.facing[1]
+        lateral = -dx * self.facing[1] + dy * self.facing[0]   # + is left
+        return (t >= 0.0) & (t <= self.depth) & (lateral <= self.left) & (lateral >= -self.right)
+
+
+def room_box(profile: RoomProfile) -> RoomBox | None:
+    """The room in front of a sign, measured by its profile; None without a door line.
+
+    The side extents are the median over the room's depth: the room is a rectangle,
+    and the median ignores a short gap in a side wall that would let one ray run far.
+    """
+    if profile.t_door is None:
+        return None
+    inside = profile.t < profile.t_door
+    if not inside.any():
+        return None
+    return RoomBox(profile.marker.copy(), profile.facing.copy(), float(profile.t_door),
+                   float(np.median(profile.left[inside])), float(np.median(profile.right[inside])))
+
+
 def room_profile(grid: Grid, marker, facing, *, t_start: float = 0.10,
                  t_max: float = 4.0, step: float = 0.05, side_cap: float = 2.0,
                  sustain: float = 0.10) -> RoomProfile:

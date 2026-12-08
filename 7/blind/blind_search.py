@@ -63,7 +63,7 @@ from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
 from grid import Grid, wall_facing  # noqa: E402
-from room_geometry import park_pose, room_profile, rooms_left_to_right, view_pose  # noqa: E402
+from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 from spawn import read_record as read_spawn_record  # noqa: E402
 from vision import MarkerTrack, default_intrinsics, make_detector, observe, quaternion_matrix  # noqa: E402
 
@@ -128,6 +128,7 @@ class BlindSearch(Node):
         self.confirm_attempts: dict[int, int] = {}
         self.entrances: dict[int, dict] = {}   # marker id -> confirmed entrance record
         self.sign_axes: dict[int, tuple] = {}  # marker id -> (sign xy, facing) of a confirmed sign
+        self.room_boxes: dict = {}             # marker id -> RoomBox: floor of a confirmed room
         self.deferred: dict[int, int] = {}     # marker id -> observation count when deferred
         self.scan = None
         self.debug_poses: dict[str, tuple] = {}
@@ -602,6 +603,9 @@ class BlindSearch(Node):
                 "door_from_sign_m": profile.t_door, "facing_source": source}
             # its room is done: one sign per room (explore no longer looks into it)
             self.sign_axes[mid] = (profile.marker.copy(), profile.facing.copy())
+            box = room_box(profile)
+            if box is not None:  # the safety net never stops on this room's floor
+                self.room_boxes[mid] = box
             self.log(f"ENTRANCE {label} confirmed at ({measured[0]:.2f}, {measured[1]:.2f}, "
                      f"{measured[2]:.2f}); frames {stamps}")
             return True
@@ -633,7 +637,8 @@ class BlindSearch(Node):
             if room is not None:
                 goal, gain, tier = (room.x, room.y, room.yaw), room.gain, "room"
             else:
-                nxt = coverage.next_view(grid, costmap, (x, y), blacklist, mode="all", signs=signs)
+                nxt = coverage.next_view(grid, costmap, (x, y), blacklist, mode="all", signs=signs,
+                                         room_boxes=list(self.room_boxes.values()))
                 if nxt is None:
                     self.log("EXPLORE: every room looked into and every reachable wall seen")
                     break
