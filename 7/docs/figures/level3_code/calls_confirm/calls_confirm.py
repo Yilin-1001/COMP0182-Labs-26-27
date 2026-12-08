@@ -2,7 +2,7 @@
 
 Shows (paths from the lab folder 7/): blind/blind_search.py confirm_entrance(), entrance_plan(),
   marker_geometry(), move_to_view(), arrived(), stop_robot(), confirm_reading(); blind/room_geometry.py
-  room_profile(), view_pose(); blind/vision.py MarkerTrack.estimate(); blind/grid.py wall_facing(),
+  room_profile(), view_pose(), room_box(); blind/vision.py MarkerTrack.estimate(); blind/grid.py wall_facing(),
   cast_rays(), line_of_sight()
 """
 
@@ -15,7 +15,7 @@ from flowchart import Flow  # noqa: E402
 f = Flow()
 X0, XR, BUS_L = 0.0, 5.6, -4.3
 Y = dict(start=0.0, trip=-0.95, plan=-1.95, none=-5.5, move=-7.0, arr=-8.4, read=-9.85, got=-11.25,
-         refine=-12.65, end=-14.0, out=-15.0)
+         refine=-12.65, end=-14.0, out=-15.35)
 
 f.box("start", X0, Y["start"], "confirm_entrance(mid)", kind="good", mono=True)
 f.dot("trip", X0, Y["trip"])
@@ -32,7 +32,7 @@ f.box("read", X0, Y["read"], "stop_robot();\nconfirm_reading(mid)", "3 consecuti
 f.diamond("got", X0, Y["got"], "3 frames\nread?")
 f.box("refine", X0, Y["refine"], "entrance_plan(mid,\n  since_ns=arrived)", "refined pose from still, close frames",
       mono=True)
-f.box("store", X0, Y["end"], "entrances[mid] = {...}", "sign_axes[mid] = (sign, facing)\nreturn True",
+f.box("store", X0, Y["end"], "entrances[mid] = {...}", "sign_axes[mid] = (sign, facing)\nroom_boxes[mid] = room_box(profile)\nreturn True",
       kind="good", mono=True)
 f.box("fail", XR, Y["out"], "return False", "3 trips failed", kind="data", mono=True)
 

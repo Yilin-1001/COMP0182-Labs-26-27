@@ -2,7 +2,7 @@
 
 Shows (paths from the lab folder 7/): blind/blind_search.py phase_explore(), pending_id(), confirm_entrance(),
   move_to_view(), rotate_by(), dwell(), name_rooms(); blind/coverage.py next_room_look(), next_view(),
-  room_regions(), sign_rooms(), CameraCoverage.candidates(), CameraCoverage._visible_wall_rays();
+  room_regions(), sign_rooms(), room_box_mask(), CameraCoverage.candidates(), CameraCoverage._visible_wall_rays();
   blind/room_geometry.py rooms_left_to_right()
 """
 
@@ -27,7 +27,8 @@ f.box("confirm", XL, Y["pend"], "confirm_entrance(mid)", "→ calls_confirm", mo
 f.diamond("room", X0, Y["room"], "next_room_look()\nreturns a room?", mono=True)
 f.diamond("wall", XR, Y["room"], "next_view()\nreturns a stop?", mono=True)
 f.box("look", X0, Y["look"], "goal = room stop", 'tier "room"', mono=True)
-f.box("net", XR, Y["look"], "goal = next_view stop", 'tier "safety-net/…"', mono=True, kind="fallback")
+f.box("net", XR, Y["look"], "goal = next_view stop", 'tier "safety-net/…"\nroom_boxes: never in a confirmed room',
+      mono=True, kind="fallback")
 f.box("nav", X0, Y["nav"], "move_to_view(goal,\n  interrupt=pending_id)", "→ calls_move_to_view", mono=True,
       expand=True)
 f.diamond("fail", X0, Y["fail"], "failures ≥ 6?", mono=True)
@@ -37,12 +38,13 @@ f.box("park", XR - 1.75, Y["end"], "name_rooms()", "rooms_left_to_right()\nthen 
 f.box("abort", XR + 1.95, Y["end"], "raise MissionError", kind="bad", mono=True)
 
 # what next_room_look() and next_view() use (coverage.py)
-f.group(BUS_L + 0.35, Y["nav"] + 0.75, -1.9, Y["room"] + 0.55, "inside, coverage.py")
+f.group(BUS_L + 0.35, Y["nav"] + 0.75, -1.9, Y["room"] + 1.2, "inside, coverage.py")
 for i, (fn, what) in enumerate((("room_regions()", "rooms = pockets off the corridor"),
                                 ("sign_rooms()", "rooms whose sign is confirmed"),
                                 ("candidates()", "reachable, low-cost stops"),
-                                ("_visible_wall_rays()", "walls the camera would see"))):
-    f.box(f"c{i}", (BUS_L + 0.35 - 1.9) / 2, Y["room"] - 0.15 - i * 0.62, fn, what, mono=True, h=0.55, w=3.9)
+                                ("_visible_wall_rays()", "walls the camera would see"),
+                                ("room_box_mask()", "floors of confirmed rooms: no stop"))):
+    f.box(f"c{i}", (BUS_L + 0.35 - 1.9) / 2, Y["room"] + 0.55 - i * 0.62, fn, what, mono=True, h=0.55, w=3.9)
 f.path([f.port("room", "w"), ((BUS_L + 0.35 - 1.9) / 2 + 1.95, Y["room"])], dashed=True, arrow=False)
 
 # main path

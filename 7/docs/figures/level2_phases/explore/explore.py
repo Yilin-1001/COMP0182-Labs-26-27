@@ -1,7 +1,7 @@
 """Level 2: the EXPLORE loop.  python3 docs/figures/level2_phases/explore/explore.py
 
 Shows (paths from the lab folder 7/): blind/blind_search.py phase_explore(), pending_id(), move_to_view();
-  blind/coverage.py next_room_look(), next_view(); blind/config.yaml
+  blind/coverage.py next_room_look(), next_view(), room_box_mask(); blind/config.yaml
 """
 
 from pathlib import Path
@@ -14,7 +14,7 @@ f = Flow()
 X0, XL, XR = 0.0, -3.7, 3.7       # main, left and right columns
 BUS_L, BUS_R = -5.7, 5.9          # loop-back bus (left) and exit bus (right)
 Y = dict(start=0.0, spin=-1.1, loop=-2.05, done=-3.15, pend=-4.85, room=-6.55,
-         look=-8.0, nav=-9.35, fail=-10.85, end=-12.45)
+         look=-8.4, nav=-9.75, fail=-11.25, end=-12.85)
 
 f.box("start", X0, Y["start"], "Start EXPLORE", kind="good")
 f.box("spin", X0, Y["spin"], "Initial spin", "4 × 90° in place: first map, first camera look")
@@ -23,9 +23,10 @@ f.diamond("done", X0, Y["done"], "3 entrances\nconfirmed or\n900 s up?")
 f.diamond("pend", X0, Y["pend"], "Sign sighted\nbut not\nconfirmed?")
 f.box("confirm", XL, Y["pend"], "Confirm entrance", "drive to its entrance,\nread 3 frames, store pose\n→ confirm_entrance", expand=True)
 f.diamond("room", X0, Y["room"], "Room not yet\nlooked into?")
-f.diamond("wall", XR, Y["room"], "Unseen wall\nleft?")
+f.diamond("wall", XR, Y["room"], "Unseen wall or\nunmapped space\nleft?")
 f.box("look", X0, Y["look"], "Room look", "corridor stop outside its door")
-f.box("net", XR, Y["look"], "Safety net", "best view of unseen walls", kind="fallback")
+f.box("net", XR, Y["look"], "Safety net", "best view of unseen walls\nor unmapped space;\nnever in a confirmed room",
+      kind="fallback")
 f.box("nav", X0, Y["nav"], "Navigate", "Nav2; camera watches for signs")
 f.diamond("fail", X0, Y["fail"], "6 failures\nin a row?")
 f.diamond("all", XR, Y["fail"], "All 3\nentrances\nconfirmed?")

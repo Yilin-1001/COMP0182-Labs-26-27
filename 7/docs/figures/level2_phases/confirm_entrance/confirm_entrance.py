@@ -1,7 +1,7 @@
 """Level 2: confirming one sign's room entrance.  python3 docs/figures/level2_phases/confirm_entrance/confirm_entrance.py
 
 Shows (paths from the lab folder 7/): blind/blind_search.py confirm_entrance(), entrance_plan(),
-  marker_geometry(), confirm_reading(); blind/room_geometry.py room_profile(), view_pose()
+  marker_geometry(), confirm_reading(); blind/room_geometry.py room_profile(), view_pose(), room_box()
 """
 
 from pathlib import Path
@@ -31,7 +31,7 @@ f.diamond("arr", X0, Y["arr"], "Arrived?")
 f.box("read", X0, Y["read"], "Stop and read the sign", "3 consecutive fresh frames must show it")
 f.diamond("got", X0, Y["got"], "Read?")
 f.box("store", X0, Y["end"], "Entrance confirmed",
-      "pose refined from these close, still frames;\nthis room is done", kind="good")
+      "pose refined from these close, still frames;\nroom floor measured: EXPLORE never stops in it", kind="good")
 f.box("back", XR, Y["end"], "Back to EXPLORE", "not confirmed this time, also after\n3 failed trips (2 attempts per sign)", kind="data")
 
 f.path([f.port("start", "s"), f.port("trip", "n")], arrow=False)

@@ -31,6 +31,7 @@ The main program is [`blind_search.py`](../../../blind/blind_search.py). The oth
 ![calls_explore](calls_explore/calls_explore.png)
 
 - Each round takes the first branch that holds, top to bottom: `pending_id()` → `next_room_look()` → `next_view()`.
+- `next_view()` drops every stop and unseen wall on the floor of a confirmed room (`room_box_mask()` with the boxes `confirm_entrance()` stored). It returns None only when no stop sees enough unseen wall or unmapped space.
 - "Stop as soon as a sign is seen while driving" works like this: `move_to_view()` receives `interrupt=pending_id`; `navigate()` calls `pending_id()` every 0.1 s and, as soon as it returns a sign, cancels the navigation and returns `"interrupted"`.
 
 ## `confirm_entrance()`
@@ -39,6 +40,7 @@ The main program is [`blind_search.py`](../../../blind/blind_search.py). The oth
 
 - `entrance_plan()` calls the three functions in the right-hand panel in order: sign position and facing → door line → entrance pose.
 - If the robot cannot get there or cannot read the sign, the pose is added to `failed` and another trip is made with a different pose, up to 3 trips.
+- On success it also stores `room_boxes[mid] = room_box(profile)` (`room_geometry.py`): the measured room floor that `next_view()` keeps out of.
 
 ## `phase_park()`
 
