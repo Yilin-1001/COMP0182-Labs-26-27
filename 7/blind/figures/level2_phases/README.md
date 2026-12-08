@@ -1,51 +1,51 @@
-# Level 2：两个阶段的流程
+# Level 2: how the two phases proceed
 
-四张图：EXPLORE 主循环；它的子步骤"确认一个入口"；PARK；还有贯穿两个阶段的后台看图过程。图中的数值来自 [`blind/config.yaml`](../../config.yaml)。
+Four figures: the EXPLORE main loop; its sub-step "confirm an entrance"; PARK; and the background image processing that runs throughout both phases. The numbers in the figures come from [`blind/config.yaml`](../../config.yaml).
 
-## 1. EXPLORE 主循环
+## 1. The EXPLORE main loop
 
 ![explore](explore/explore.png)
 
-- 开始先原地转一圈（4 × 90°），得到第一张地图，相机也先看一圈。
-- 之后每一轮只做一件事，严格按优先级：
-  1. **确认入口**：有一个牌子已经看清楚（4 m 内、偏离正面不超过 75°）但还没确认时，先去确认，离得最近的优先。每个牌子最多尝试 2 次。
-  2. **看房间（room look）**：在实时地图里，"房间"是从走廊分出去的口袋区域。机器人站在走廊上、房门外，朝里看。牌子已确认的房间不再看。
-  3. **兜底（safety net）**：没有房间可看了，但还有相机没看过的墙，就去能看到最多新墙的地方。先选走廊里的点，再选房间里的点。
-- 2 和 3 都按"新看到的墙 ÷ (1 + 0.5 × 距离)"打分，取分数最高的观察点和朝向。
-- 开车途中只要看到一个还没确认的新牌子，就立刻停下，下一轮去确认它。
-- 一个观察点到达失败会被拉黑；同一个房间失败两次，也算"看过"了。
-- 循环结束的条件：三个入口都已确认、超过 900 s、没有可以再看的地方，或者连续失败 6 次。结束时三个都确认了就进入 PARK，否则停止任务。
-- 结果文件里每出现一个兜底点（`tier: safety-net/...`），就说明当时第 2 步没有给出房间。可能的原因有：房间还没有在地图里被分割成口袋；能看到的新墙太少（少于 8 条射线）；或者这个房间已经看过了。
+- It starts by spinning in place once (4 × 90°), which gives the first map and lets the camera look all around.
+- After that, each round does exactly one thing, in strict priority order:
+  1. **Confirm an entrance**: if a sign has been seen clearly (within 4 m and no more than 75° off its front) but is not yet confirmed, confirm it first, nearest first. Each sign gets at most 2 attempts.
+  2. **Room look**: in the live map a "room" is a pocket that branches off the corridor. The robot stands in the corridor, outside the door, and looks in. Rooms whose sign is already confirmed are not looked at again.
+  3. **Safety net**: when no room is left to look at but some walls are still unseen by the camera, go where the most new wall can be seen. Corridor stops are tried before stops inside rooms.
+- Steps 2 and 3 both score candidates by "newly seen wall ÷ (1 + 0.5 × distance)" and take the stop and heading with the highest score.
+- As soon as a new, unconfirmed sign is seen while driving, the robot stops and confirms it in the next round.
+- A stop that cannot be reached is blacklisted; a room that fails twice also counts as "looked at".
+- The loop ends when all three entrances are confirmed, after 900 s, when nothing is left to look at, or after 6 failures in a row. If all three are confirmed at that point it moves on to PARK; otherwise the mission stops.
+- Every safety-net stop in the result file (`tier: safety-net/...`) means step 2 offered no room at that moment. Possible reasons: the room had not yet been split off as a pocket in the map; it showed too little new wall (fewer than 8 rays); or the room had already been looked at.
 
-## 2. 确认一个入口
+## 2. Confirming an entrance
 
 ![confirm_entrance](confirm_entrance/confirm_entrance.png)
 
-- 牌子的位置来自相机 PnP（多次观测的稳健平均）。朝向优先用地图上墙的法向，前提是它和相机估计的朝向相差不到 35°。
-- 从牌子沿朝向往外走，第一个侧面变开阔的位置就是门线；入口位姿在门外、正对牌子。
-- 第一次就找不到安全位姿时先推迟，等再看到 10 次以后重试。开不到或读不到时，换一个位姿再试，最多 3 趟。
-- 确认后，用到达后静止、近距离的几帧重新算一遍入口位姿（`refined_view_pose`），PARK 用的就是这个位姿。
+- The sign's position comes from camera PnP (a robust average of many observations). For its facing, the wall normal in the map is preferred, as long as it is within 35° of the camera's estimate.
+- Walking out from the sign along its facing, the first place where the sides open up is the door line; the entrance pose is outside the door, facing the sign.
+- If no safe pose is found on the first try, the sign is deferred and retried after 10 more sightings. If the robot cannot get there or cannot read the sign, it tries another pose, up to 3 trips.
+- Once confirmed, the entrance pose is recomputed from the still, close-up frames taken after arrival (`refined_view_pose`); this is the pose PARK uses.
 
 ## 3. PARK
 
 ![park](park/park.png)
 
-- 必须恰好有一个房间是 `target_fruit`。
-- 回到门口后先重新读一次牌子，确认没走错房间。
-- 牌子的方向和身份来自相机，距离用 LiDAR 测；两者相差在 0.3 m 以内时采用 LiDAR 距离。
-- 停车位姿在房间内：离后墙至少 0.45 m、在门线以内 0.30 m、离两侧墙至少 0.30 m，朝向牌子。
-- 任何一次开车在一次恢复加重试之后仍失败，任务就停止。
+- Exactly one room must hold `target_fruit`.
+- Back at the entrance, the sign is read again first, to make sure it is the right room.
+- The camera gives the sign's direction and identity and the LiDAR measures the distance; the LiDAR distance is used when the two agree within 0.3 m.
+- The parking pose is inside the room: at least 0.45 m from the back wall, 0.30 m inside the door line, at least 0.30 m from both side walls, facing the sign.
+- If any drive still fails after one recovery and a retry, the mission stops.
 
-## 4. 后台：每一帧图像
+## 4. In the background: every camera frame
 
 ![perception](perception/perception.png)
 
-在两个阶段中一直运行，产出三样东西，前面几张图都要用：
+This runs throughout both phases and produces three things that the figures above rely on:
 
-| 产出 | 被谁用 |
+| Output | Used by |
 |---|---|
-| 帧记录（每帧看到哪些 id） | "连续 3 帧读到牌子" |
-| 牌子轨迹（每个牌子的位置观测） | "看到了吗？"、牌子的位置和朝向 |
-| 相机覆盖（相机已看过的墙） | room look 和兜底的打分 |
+| Frame log (which ids each frame saw) | "sign read in 3 consecutive frames" |
+| Sign tracks (position observations of each sign) | "has it been seen?", the sign's position and facing |
+| Camera coverage (walls the camera has already seen) | scoring of room looks and the safety net |
 
-对应的代码见 [Level 3](../level3_code/README.md)。
+The matching code is in [Level 3](../level3_code/README.md).
