@@ -157,8 +157,10 @@ def read_record():
 def describe(record):
     x, y, yaw = record["pose_arena"]
     seed = f", seed {record['seed']}" if record.get("seed") is not None else ""
-    again = (f"START={record['mode']} SEED={record['seed']}" if record.get("seed") is not None
-             else f"START={x},{y},{yaw}")
+    if record.get("seed") is not None:
+        again = f"START={record['mode']} SEED={record['seed']}"
+    else:
+        again = "START=A" if record["mode"] == "A" else f"START={x:g},{y:g},{yaw:g}"
     return (f"SIM spawn ({record['mode']}{seed}): arena x={x:.2f} y={y:.2f} "
             f"yaw={math.degrees(yaw):.0f} deg; repeat with {again}")
 

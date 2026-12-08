@@ -96,7 +96,7 @@ build: mast-head ## Build the Humble planner and mission packages
 ##@ Simulation and navigation
 sim: ## Start Gazebo in simulation time (START=random or hidden for a random spawn)
 	@$(ROS_BASE) exec ros2 launch ./launch/sim.launch.py "robot_name:=$$ROBOT_NAME" "gui:=$$GUI" \
-		"start:=$$START" "spawn_seed:=$$SEED"
+		"start:=$${START:-A}" $${SEED:+"spawn_seed:=$$SEED"}
 
 localise: ## Start the supplied map and AMCL
 	@$(ROS_BASE) exec ros2 launch ./launch/amcl.launch.py "robot_name:=$$ROBOT_NAME" "map_file:=$$MAP" "use_sim_time:=$$USE_SIM_TIME" "seed_start:=$$USE_SIM_TIME"
