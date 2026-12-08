@@ -1,0 +1,834 @@
+#!/usr/bin/env python3
+"""Lab 7 blind search: find the three signs without a given map, confirm and
+store each room's entrance pose, then park inside the target fruit's room.
+
+Needs (SIM): make sim, make mapping, make nav, make decode. Then make blind.
+
+Phase 1 EXPLORE (goal-oriented)
+  * spin once at the start;
+  * a sign sighted in any frame (even while driving) interrupts travel: go to
+    its entrance pose (sign pose + LiDAR map, blind/room_geometry.py), read 3
+    fresh consecutive frames there and store that entrance pose;
+  * otherwise look into a room not yet looked into: one corridor stop (outside
+    the doorway) per room-like region of the live map, best gain per distance
+    first (blind/coverage.next_room_look); a room whose sign is confirmed is
+    done (one sign per room) and is never looked into again;
+  * only if every room has been looked into and a sign is still missing:
+    camera-coverage safety net (blind/coverage.next_view, mode "all");
+  * ends when every sign's entrance is confirmed.
+Phase 2 PARK
+  * exactly one confirmed room must hold the target fruit;
+  * go to its stored entrance pose, re-read the sign (camera check);
+  * fuse camera (sign bearing, identity, wall normal) and live LiDAR (range to
+    the back wall) for the room axis; parking pose from the LiDAR map profile;
+  * drive in, verify, stop.
+Any failure stops the mission (no guessing), as in Task 2.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, replace
+import json
+import math
+from pathlib import Path
+import sys
+import threading
+import time
+
+import numpy as np
+import yaml
+
+HERE = Path(__file__).resolve().parent
+LAB = HERE.parent
+sys.path[:0] = [str(HERE), str(LAB / "scripts")]
+
+from action_msgs.msg import GoalStatus  # noqa: E402
+from builtin_interfaces.msg import Duration as DurationMsg  # noqa: E402
+from cv_bridge import CvBridge  # noqa: E402
+from geometry_msgs.msg import Point, Twist  # noqa: E402
+from nav2_msgs.action import BackUp, NavigateToPose, Spin  # noqa: E402
+from nav_msgs.msg import OccupancyGrid, Odometry  # noqa: E402
+import rclpy  # noqa: E402
+from rclpy.action import ActionClient  # noqa: E402
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup  # noqa: E402
+from rclpy.duration import Duration  # noqa: E402
+from rclpy.executors import MultiThreadedExecutor  # noqa: E402
+from rclpy.node import Node  # noqa: E402
+from rclpy.qos import QoSProfile, ReliabilityPolicy  # noqa: E402
+from rclpy.time import Time  # noqa: E402
+from sensor_msgs.msg import CameraInfo, Image, LaserScan  # noqa: E402
+from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
+from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
+
+from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
+from grid import Grid, wall_facing  # noqa: E402
+from room_geometry import park_pose, room_profile, view_pose  # noqa: E402
+from vision import MarkerTrack, default_intrinsics, make_detector, observe, quaternion_matrix  # noqa: E402
+
+
+def wrap(a: float) -> float:
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+@dataclass
+class Frame:
+    stamp_ns: int
+    ids: frozenset
+    still: bool
+
+
+class MissionError(RuntimeError):
+    pass
+
+
+class BlindSearch(Node):
+    def __init__(self, cfg: dict):
+        super().__init__("lab7_blind_search")
+        self.cfg = cfg
+        self.robot = self.declare_parameter("robot_name", "").value
+        if not self.robot.startswith("tb_"):
+            raise ValueError("Set robot_name to the full tb_<NAME> namespace")
+        sim = self.get_parameter("use_sim_time").value
+        self.base_frame = f"{self.robot}/base_footprint"
+
+        mission = yaml.safe_load((LAB / ("config/sim_mission.yaml" if sim else "config/real_mission.yaml")).read_text())
+        key_file = LAB / ("config/static/sim_task.yaml" if sim else "config/real_mission.yaml")
+        task = yaml.safe_load(key_file.read_text())
+        self.target_fruit = mission.get("target_fruit")
+        self.key = {int(k): str(v) for k, v in task["marker_id_to_fruit"].items()}
+        if self.target_fruit not in self.key.values():
+            raise ValueError(f"target_fruit {self.target_fruit!r} is not in the marker key {self.key}")
+        side = cfg["camera"]["marker_side_m"] or task.get("markers", {}).get("black_square_m")
+        if not side:
+            raise ValueError("Set camera.marker_side_m in blind/config.yaml (no size in the task file)")
+        self.marker_side = float(side)
+        self.detect = make_detector(task.get("marker_dictionary", "DICT_4X4_50"))
+
+        c = cfg["coverage"]
+        self.coverage = CameraCoverage(0.05, CoverageSettings(
+            hfov_rad=math.radians(cfg["camera"]["hfov_deg"]), fov_fraction=c["fov_fraction"],
+            max_range=c["max_range"], max_incidence_deg=c["max_incidence_deg"],
+            candidate_spacing=c["candidate_spacing"], candidate_max_cost=c["candidate_max_cost"],
+            unknown_weight=c["unknown_weight"], travel_weight=c["travel_weight"],
+            min_gain=c["min_gain"], pocket_opening_radius=c["pocket_opening_radius"],
+            pocket_wall_weight=c["pocket_wall_weight"], room_look_min_gain=c["room_look_min_gain"],
+            room_min_area=c["room_min_area"], room_match_radius=c["room_match_radius"]))
+
+        self.lock = threading.RLock()
+        self.grid: Grid | None = None
+        self.costmap: Grid | None = None
+        self.twist = (0.0, 0.0)
+        self.camera_matrix = None
+        self.dist_coeffs = None
+        self.tracks = {mid: MarkerTrack(mid, label) for mid, label in self.key.items()}
+        self.frames: deque[Frame] = deque(maxlen=90)
+        self.last_seen_ns: dict[int, int] = {}
+        self.confirm_attempts: dict[int, int] = {}
+        self.entrances: dict[int, dict] = {}   # marker id -> confirmed entrance record
+        self.sign_axes: dict[int, tuple] = {}  # marker id -> (sign xy, facing) of a confirmed sign
+        self.deferred: dict[int, int] = {}     # marker id -> observation count when deferred
+        self.scan = None
+        self.debug_poses: dict[str, tuple] = {}
+        self.result: dict = {"stops": [], "entrances": {}}
+        self.started = time.monotonic()
+        self.bridge = CvBridge()
+        self.active_goal = None
+
+        sensors = ReentrantCallbackGroup()
+        images = MutuallyExclusiveCallbackGroup()
+        reliable = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
+        best_effort = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.create_subscription(OccupancyGrid, "/map", self.on_map, reliable, callback_group=sensors)
+        self.create_subscription(OccupancyGrid, "/global_costmap/costmap", self.on_costmap,
+                                 reliable, callback_group=sensors)
+        self.create_subscription(Odometry, f"/{self.robot}/odom", self.on_odom,
+                                 QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT),
+                                 callback_group=sensors)
+        self.create_subscription(LaserScan, f"/{self.robot}/scan", self.on_scan,
+                                 QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT),
+                                 callback_group=sensors)
+        self.create_subscription(CameraInfo, f"/{self.robot}/{cfg['camera']['camera_info_topic']}",
+                                 self.on_camera_info, best_effort, callback_group=sensors)
+        self.create_subscription(Image, f"/{self.robot}/{cfg['camera']['image_topic']}",
+                                 self.on_image, best_effort, callback_group=images)
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self, spin_thread=True)
+        self.nav = ActionClient(self, NavigateToPose, "/navigate_to_pose")
+        self.spin_client = ActionClient(self, Spin, "/spin")
+        self.backup_client = ActionClient(self, BackUp, "/backup")
+        self.cmd_vel = self.create_publisher(Twist, f"/{self.robot}/cmd_vel", 1)
+        self.debug_pub = self.create_publisher(MarkerArray, f"/{self.robot}/blind/debug", 1)
+        self.create_timer(1.0, self.publish_debug, callback_group=sensors)
+
+    # ------------------------------------------------------------------ callbacks
+    def on_map(self, msg):
+        grid = Grid.from_msg(msg)
+        with self.lock:
+            self.grid = grid
+
+    def on_costmap(self, msg):
+        grid = Grid.from_msg(msg, occupied_threshold=99, free_threshold=98)
+        with self.lock:
+            self.costmap = grid
+
+    def on_odom(self, msg):
+        t = msg.twist.twist
+        self.twist = (math.hypot(t.linear.x, t.linear.y), t.angular.z)
+
+    def on_scan(self, msg):
+        self.scan = msg
+
+    def on_camera_info(self, msg):
+        if self.camera_matrix is None and msg.k[0] > 0:
+            self.camera_matrix = np.array(msg.k, dtype=float).reshape(3, 3)
+            self.dist_coeffs = np.array(msg.d, dtype=float) if len(msg.d) else np.zeros(5)
+            self.get_logger().info(f"Camera intrinsics from {msg.width}x{msg.height} camera_info")
+
+    def is_still(self) -> bool:
+        cam = self.cfg["camera"]
+        return abs(self.twist[0]) < cam["still_linear_mps"] and abs(self.twist[1]) < cam["still_angular_radps"]
+
+    def on_image(self, msg):
+        if self.camera_matrix is None:
+            if time.monotonic() - self.started < 3.0:
+                return
+            self.camera_matrix, self.dist_coeffs = default_intrinsics(
+                msg.width, msg.height, math.radians(self.cfg["camera"]["hfov_deg"]))
+            self.get_logger().warning("No camera_info: using the ideal pinhole from hfov_deg")
+        image = self.bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
+        corners, ids = self.detect(image)
+        stamp_ns = Time.from_msg(msg.header.stamp).nanoseconds
+        still = self.is_still()
+        detected = [int(i) for i in (ids.flatten() if ids is not None else []) if int(i) in self.key]
+        try:
+            tf = self.tf_buffer.lookup_transform("map", msg.header.frame_id, msg.header.stamp,
+                                                 timeout=Duration(seconds=0.15))
+        except TransformException:
+            tf = None
+        with self.lock:
+            self.frames.append(Frame(stamp_ns, frozenset(detected), still))
+            for mid in detected:
+                self.last_seen_ns[mid] = stamp_ns
+            grid = self.grid
+        if tf is None:
+            return
+        q, p = tf.transform.rotation, tf.transform.translation
+        R = quaternion_matrix(q.x, q.y, q.z, q.w)
+        t = np.array([p.x, p.y, p.z])
+        if ids is not None:
+            for c, i in zip(corners, ids.flatten()):
+                if int(i) not in self.key:
+                    continue
+                obs = observe(c, self.marker_side, self.camera_matrix, self.dist_coeffs,
+                              R, t, stamp_ns, still)
+                if obs is not None:
+                    with self.lock:
+                        self.tracks[int(i)].add(obs)
+        if grid is not None and abs(self.twist[1]) < self.cfg["camera"]["coverage_max_turn_radps"]:
+            cam_yaw = math.atan2(R[1, 2], R[0, 2])  # optical z axis = viewing direction
+            with self.lock:
+                self.coverage.mark(grid, t[0], t[1], cam_yaw)
+
+    # ------------------------------------------------------------------ helpers
+    def log(self, text):
+        self.get_logger().info(text)
+
+    def snapshot(self):
+        with self.lock:
+            return self.grid, self.costmap, self.coverage.snapshot()
+
+    def wait_until(self, predicate, timeout, what):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.1)
+        raise MissionError(f"Timed out waiting for {what}")
+
+    def robot_pose(self):
+        tf = self.tf_buffer.lookup_transform("map", self.base_frame, Time())
+        q, p = tf.transform.rotation, tf.transform.translation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        return p.x, p.y, yaw
+
+    def confirmed(self, mid) -> bool:
+        return mid in self.entrances
+
+    def sighted(self, mid) -> bool:
+        with self.lock:
+            return bool(self.tracks[mid].good(max_distance=4.0, max_view_deg=75.0))
+
+    def pending_id(self):
+        """A sighted sign whose entrance is not confirmed yet (interrupts exploration travel)."""
+        limit = self.cfg["mission"]["max_confirm_attempts"]
+        candidates = [mid for mid in self.key if self.sighted(mid) and not self.confirmed(mid)
+                      and self.confirm_attempts.get(mid, 0) < limit
+                      and self.observation_count(mid) >= self.deferred.get(mid, -10) + 10]
+        if not candidates:
+            return None
+        x, y, _ = self.robot_pose()
+        with self.lock:
+            return min(candidates, key=lambda mid: float(np.hypot(*(self.tracks[mid].estimate()[0] - (x, y)))))
+
+    def wait_future(self, future, timeout):
+        deadline = time.monotonic() + timeout
+        while not future.done() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return future.done()
+
+    def stop_robot(self):
+        handle, self.active_goal = self.active_goal, None
+        if handle is not None:  # Nav2 would keep driving an accepted goal
+            self.wait_future(handle.cancel_goal_async(), 3.0)
+        for _ in range(3):
+            self.cmd_vel.publish(Twist())
+            time.sleep(0.05)
+
+    def dwell(self, seconds=None):
+        time.sleep(self.cfg["mission"]["dwell_s"] if seconds is None else seconds)
+
+    # ------------------------------------------------------------------ motion
+    def navigate(self, x, y, yaw, interrupt=None, label="goal") -> str:
+        goal = NavigateToPose.Goal()
+        goal.pose.header.frame_id = "map"
+        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        goal.pose.pose.position.x, goal.pose.pose.position.y = float(x), float(y)
+        goal.pose.pose.orientation.z = math.sin(yaw / 2)
+        goal.pose.pose.orientation.w = math.cos(yaw / 2)
+        self.debug_poses["goal"] = (x, y, yaw)
+        self.log(f"-> {label}: ({x:.2f}, {y:.2f}, {yaw:.2f})")
+        send = self.nav.send_goal_async(goal)
+        if not self.wait_future(send, 10.0):
+            return "no_answer"
+        handle = send.result()
+        if handle is None or not handle.accepted:
+            return "rejected"
+        self.active_goal = handle
+        result = handle.get_result_async()
+        deadline = time.monotonic() + self.cfg["mission"]["goal_timeout_s"]
+        while not result.done():
+            if interrupt is not None and interrupt() is not None:
+                self.wait_future(handle.cancel_goal_async(), 5.0)
+                self.wait_future(result, 5.0)
+                self.stop_robot()
+                return "interrupted"
+            if time.monotonic() > deadline:
+                self.wait_future(handle.cancel_goal_async(), 5.0)
+                return "timeout"
+            time.sleep(0.1)
+        self.active_goal = None
+        status = result.result().status
+        return "succeeded" if status == GoalStatus.STATUS_SUCCEEDED else f"failed({status})"
+
+    def arrived(self, x, y, yaw, check_yaw=True):
+        m = self.cfg["mission"]
+        deadline = time.monotonic() + 4.0
+        while True:
+            try:
+                px, py, pyaw = self.robot_pose()
+                dist, dyaw = math.hypot(px - x, py - y), abs(wrap(pyaw - yaw))
+                if dist <= m["position_tolerance_m"] and (not check_yaw or dyaw <= m["heading_tolerance_rad"]):
+                    return (px, py, pyaw)
+            except TransformException:
+                pass
+            if time.monotonic() > deadline:
+                return None
+            time.sleep(0.1)
+
+    def go(self, pose, label):
+        """Navigate and verify (one recovery and retry); raise MissionError on failure."""
+        res = self.navigate(*pose, label=label)
+        if res != "succeeded":
+            self.recover()
+            res = self.navigate(*pose, label=f"{label} (retry)")
+        if res != "succeeded":
+            raise MissionError(f"Navigation to {label} {res}")
+        measured = self.arrived(*pose)
+        if measured is None:
+            raise MissionError(f"Arrival at {label} could not be verified")
+        return measured
+
+    def _behaviour(self, client, goal, timeout):
+        send = client.send_goal_async(goal)
+        if not self.wait_future(send, 10.0) or not send.result().accepted:
+            return False
+        result = send.result().get_result_async()
+        if not self.wait_future(result, timeout):
+            return False
+        return result.result().status == GoalStatus.STATUS_SUCCEEDED
+
+    def nearest_obstacle(self):
+        """(range, angle in the robot frame) of the closest valid LiDAR return, or None."""
+        scan = self.scan
+        if scan is None:
+            return None
+        ranges = np.asarray(scan.ranges, dtype=float)
+        angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
+        valid = np.isfinite(ranges) & (ranges > scan.range_min)
+        if not valid.any():
+            return None
+        k = int(np.argmin(np.where(valid, ranges, np.inf)))
+        return float(ranges[k]), float(angles[k])
+
+    def clear_range(self, heading, half_width_deg=30.0):
+        """Smallest LiDAR range within +/- half_width of a robot-frame heading."""
+        scan = self.scan
+        ranges = np.asarray(scan.ranges, dtype=float)
+        angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
+        cone = np.abs(np.arctan2(np.sin(angles - heading), np.cos(angles - heading))) <= math.radians(half_width_deg)
+        valid = cone & np.isfinite(ranges) & (ranges > scan.range_min)
+        return float(ranges[valid].min()) if valid.any() else float("inf")
+
+    def footprint_blocked(self):
+        """True when the footprint already touches the wall zone (Nav2 behaviours refuse to move)."""
+        _, costmap, _ = self.snapshot()
+        x, y, _ = self.robot_pose()
+        near = self.nearest_obstacle()
+        return (costmap is not None and costmap.value(x, y) >= 99) or (near is not None and near[0] < 0.22)
+
+    def escape_from_wall(self, clearance=0.30):
+        """Turn away from the closest obstacle and creep clear of it with direct velocity commands."""
+        near = self.nearest_obstacle()
+        if near is None:
+            return False
+        if near[0] >= clearance:
+            return True
+        away = wrap(near[1] + math.pi)
+        # drive forwards or backwards, whichever needs the smaller turn
+        turn, direction = (away, 1.0) if abs(away) <= math.pi / 2 else (wrap(away - math.pi), -1.0)
+        _, _, yaw0 = self.robot_pose()
+        target = wrap(yaw0 + turn)
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            error = wrap(target - self.robot_pose()[2])
+            if abs(error) < 0.05:
+                break
+            cmd = Twist()
+            cmd.angular.z = math.copysign(min(0.4, max(0.15, abs(error))), error)
+            self.cmd_vel.publish(cmd)
+            time.sleep(0.05)
+        x0, y0, _ = self.robot_pose()
+        heading = 0.0 if direction > 0 else math.pi
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            near = self.nearest_obstacle()
+            x, y, _ = self.robot_pose()
+            if near[0] >= clearance or math.hypot(x - x0, y - y0) > 0.35:
+                break
+            if self.clear_range(heading) < 0.18:
+                break
+            cmd = Twist()
+            cmd.linear.x = 0.06 * direction
+            self.cmd_vel.publish(cmd)
+            time.sleep(0.05)
+        self.stop_robot()
+        near = self.nearest_obstacle()
+        self.log(f"Recovery: escaped to {near[0]:.2f} m from the nearest obstacle")
+        return near[0] >= 0.22
+
+    def recover(self):
+        """The course BT has no recovery: get clear of the wall before retrying.
+
+        If the footprint already touches the wall zone, Nav2's BackUp/Spin refuse
+        to move (they see a collision), so escape with direct velocity commands.
+        """
+        if self.footprint_blocked():
+            return self.escape_from_wall()
+        goal = BackUp.Goal()
+        goal.target.x = 0.15
+        goal.speed = 0.05
+        goal.time_allowance = DurationMsg(sec=10)
+        if self._behaviour(self.backup_client, goal, 15.0):
+            self.log("Recovery: backed up 0.15 m")
+            return True
+        if self.rotate_by(math.pi / 2):
+            self.log("Recovery: back-up failed; quarter turn done")
+            return True
+        return self.escape_from_wall()
+
+    def rotate_by(self, angle):
+        goal = Spin.Goal()
+        goal.target_yaw = float(angle)
+        goal.time_allowance = DurationMsg(sec=40)
+        return self._behaviour(self.spin_client, goal, 45.0)
+
+    # ------------------------------------------------------------------ geometry
+    def marker_geometry(self, mid, grid, since_ns=None):
+        """Marker xy and facing.
+
+        Position: PnP (fresh still observations after since_ns when given).
+        Facing: the wall normal in the LiDAR map when it agrees with PnP.
+        """
+        with self.lock:
+            track = self.tracks[mid]
+            est = None
+            if since_ns is not None:
+                fresh = MarkerTrack(mid, track.label, [o for o in track.observations
+                                                       if o.stamp_ns >= since_ns and o.still])
+                if len(fresh.observations) >= 3:
+                    est = fresh.estimate()
+            est = est or track.estimate()
+        if est is None:
+            raise MissionError(f"No pose estimate for marker {mid}")
+        xy, facing_pnp, cam, n = est
+        facing = facing_pnp
+        wall = wall_facing(grid, xy[0], xy[1], toward=cam)
+        source = "pnp"
+        if wall is not None and np.degrees(np.arccos(np.clip(np.dot(wall, facing_pnp), -1, 1))) < 35:
+            facing, source = wall, "wall"
+        return xy, facing, source, n
+
+    def lidar_range_towards(self, xy, half_width_deg=3.0):
+        """Median live LiDAR range in the direction of map point xy (None if unavailable)."""
+        scan = self.scan
+        if scan is None:
+            return None
+        try:
+            tf = self.tf_buffer.lookup_transform("map", scan.header.frame_id, Time())
+        except TransformException:
+            return None
+        q, p = tf.transform.rotation, tf.transform.translation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        bearing = wrap(math.atan2(xy[1] - p.y, xy[0] - p.x) - yaw)
+        ranges = np.asarray(scan.ranges, dtype=float)
+        angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
+        near = np.abs(np.arctan2(np.sin(angles - bearing), np.cos(angles - bearing))) <= math.radians(half_width_deg)
+        valid = near & np.isfinite(ranges) & (ranges > scan.range_min) & (ranges < scan.range_max)
+        if valid.sum() < 2:
+            return None
+        return float(np.median(ranges[valid])), (p.x, p.y), bearing + yaw
+
+    # ------------------------------------------------------------------ phases
+    def wait_ready(self):
+        self.log("Waiting for map, costmap, TF, camera and Nav2")
+        self.wait_until(lambda: self.grid is not None, 60, "/map (start make mapping)")
+        self.wait_until(lambda: self.costmap is not None, 60, "/global_costmap/costmap (start make nav)")
+        self.wait_until(lambda: self.tf_buffer.can_transform("map", self.base_frame, Time()), 30, "map TF")
+        self.wait_until(lambda: len(self.frames) > 3, 60, "camera frames (start make decode)")
+        if not all(c.wait_for_server(timeout_sec=30) for c in (self.nav, self.spin_client, self.backup_client)):
+            raise MissionError("Nav2 actions are not available (start make nav)")
+
+    def move_to_view(self, goal, label, interrupt=None):
+        """Rotate in place or navigate (one recovery + retry). Returns the outcome string."""
+        x, y, yaw = self.robot_pose()
+        if math.hypot(goal[0] - x, goal[1] - y) < 0.15:
+            return "succeeded" if self.rotate_by(wrap(goal[2] - yaw)) else "failed"
+        res = self.navigate(*goal, interrupt=interrupt, label=label)
+        if res not in ("succeeded", "interrupted") and self.recover():
+            res = self.navigate(*goal, interrupt=interrupt, label=f"{label} (retry)")
+        return res
+
+    def confirm_reading(self, mid):
+        """Stamps of n consecutive fresh frames, all newer than this call, containing mid."""
+        m = self.cfg["mission"]
+        after = self.get_clock().now().nanoseconds
+        deadline = time.monotonic() + m["confirm_timeout_s"]
+        streak, last = [], after
+        while time.monotonic() < deadline:
+            with self.lock:
+                new = [f for f in self.frames if f.stamp_ns > last]
+            for f in sorted(new, key=lambda f: f.stamp_ns):
+                last = f.stamp_ns
+                streak = streak + [f.stamp_ns] if mid in f.ids else []
+                if len(streak) >= m["confirm_frames"]:
+                    return streak
+            time.sleep(0.05)
+        return None
+
+    def entrance_plan(self, mid, exclude=(), since_ns=None, marker_xy=None):
+        r = self.cfg["room"]
+        grid, costmap, _ = self.snapshot()
+        xy, facing, source, n = self.marker_geometry(mid, grid, since_ns)
+        if marker_xy is not None:
+            xy = np.asarray(marker_xy)
+        profile = room_profile(grid, xy, facing, side_cap=r["side_cap"])
+        view = view_pose(grid, costmap, profile, outside_margin=r["outside_margin"],
+                         min_outside=r["min_outside"], max_outside=r["max_outside"],
+                         max_view_angle_deg=r["max_view_angle_deg"], max_cost=r["view_max_cost"],
+                         fallback_distance=r["fallback_view_distance"], exclude=list(exclude))
+        if view is None and profile.t_door is not None:
+            # no safe stop just outside the detected door: any safe stop on the sign axis
+            view = view_pose(grid, costmap, replace(profile, t_door=None),
+                             max_view_angle_deg=r["max_view_angle_deg"], max_cost=r["view_max_cost"],
+                             fallback_distance=r["fallback_view_distance"], exclude=list(exclude))
+        return grid, costmap, profile, view, source, n
+
+    def observation_count(self, mid):
+        with self.lock:
+            return len(self.tracks[mid].observations)
+
+    def confirm_entrance(self, mid):
+        """Go to the sign's entrance pose, read 3 fresh frames there and store the pose."""
+        label = self.key[mid]
+        failed = []
+        for trip in range(3):
+            _, _, profile, view, source, n = self.entrance_plan(mid, failed)
+            if view is None:
+                if trip == 0:
+                    # not a failed trip: wait for more observations / map, keep exploring
+                    self.deferred[mid] = self.observation_count(mid)
+                    self.log(f"CONFIRM {label}: no safe entrance view yet; deferred until seen more")
+                    return False
+                break
+            if trip == 0:
+                self.confirm_attempts[mid] = self.confirm_attempts.get(mid, 0) + 1
+            door = "none" if profile.t_door is None else f"{profile.t_door:.2f} m"
+            self.log(f"CONFIRM {label}: sign at ({profile.marker[0]:.2f}, {profile.marker[1]:.2f}), "
+                     f"facing from {source} ({n} obs), door {door} from the sign")
+            self.debug_poses[f"entrance_{label}"] = view
+            res = self.move_to_view(view, f"{label} entrance")
+            measured = self.arrived(*view) if res == "succeeded" else None
+            if measured is None:
+                self.get_logger().warning(f"CONFIRM {label}: could not reach the entrance ({res})")
+                failed.append(view[:2])
+                continue
+            self.stop_robot()
+            arrived_ns = self.get_clock().now().nanoseconds
+            stamps = self.confirm_reading(mid)
+            if stamps is None:
+                self.get_logger().warning(f"CONFIRM {label}: no 3 fresh frames here; trying another view")
+                failed.append(view[:2])
+                continue
+            # refine the entrance with the still, close-range observations just taken
+            _, _, profile, refined, source, n = self.entrance_plan(mid, since_ns=arrived_ns)
+            self.entrances[mid] = {
+                "id": mid, "label": label, "image_stamps_ns": stamps,
+                "view_pose": [round(v, 3) for v in view],
+                "measured_pose": [round(v, 3) for v in measured],
+                "refined_view_pose": None if refined is None else [round(v, 3) for v in refined],
+                "sign_xy": [round(float(v), 3) for v in profile.marker],
+                "door_from_sign_m": profile.t_door, "facing_source": source}
+            # its room is done: one sign per room (explore no longer looks into it)
+            self.sign_axes[mid] = (profile.marker.copy(), profile.facing.copy())
+            self.log(f"ENTRANCE {label} confirmed at ({measured[0]:.2f}, {measured[1]:.2f}, "
+                     f"{measured[2]:.2f}); frames {stamps}")
+            return True
+        self.get_logger().warning(f"CONFIRM {label}: attempt {self.confirm_attempts[mid]} failed")
+        return False
+
+    def phase_explore(self):
+        m = self.cfg["mission"]
+        self.log("EXPLORE: spin at the start (four quarter turns)")
+        for quarter in range(4):
+            # Nav2's Spin can abort on a transient TF extrapolation just after start-up
+            if not (self.rotate_by(math.pi / 2) or self.rotate_by(math.pi / 2)):
+                self.get_logger().warning(f"Start spin: quarter {quarter + 1} did not complete")
+        deadline = time.monotonic() + m["search_timeout_s"]
+        blacklist, inspected, room_failures, failures = [], [], {}, 0
+        while len(self.entrances) < len(self.key):
+            if time.monotonic() > deadline:
+                self.get_logger().warning("EXPLORE: time limit reached")
+                break
+            mid = self.pending_id()
+            if mid is not None:
+                self.confirm_entrance(mid)
+                continue
+            grid, costmap, coverage = self.snapshot()
+            x, y, _ = self.robot_pose()
+            t0 = time.monotonic()
+            signs = list(self.sign_axes.values())
+            room = next_room_look(coverage, grid, costmap, (x, y), inspected, blacklist, signs)
+            if room is not None:
+                goal, gain, tier = (room.x, room.y, room.yaw), room.gain, "room"
+            else:
+                nxt = coverage.next_view(grid, costmap, (x, y), blacklist, mode="all", signs=signs)
+                if nxt is None:
+                    self.log("EXPLORE: every room looked into and every reachable wall seen")
+                    break
+                goal, gain, tier = nxt[:3], nxt[3], f"safety-net/{nxt[5]}"
+            confirmed = [self.key[i] for i in self.entrances]
+            self.result["stops"].append({"pose": [round(v, 3) for v in goal], "gain": round(gain, 1),
+                                         "tier": tier, "confirmed": confirmed,
+                                         "plan_s": round(time.monotonic() - t0, 2)})
+            what = (f"look into room at ({room.centroid[0]:.2f}, {room.centroid[1]:.2f})"
+                    if room is not None else "safety-net view")
+            self.log(f"EXPLORE stop {len(self.result['stops'])}: {what}, gain {gain:.0f}, "
+                     f"confirmed {confirmed}")
+            res = self.move_to_view(goal, tier, interrupt=self.pending_id)
+            if res == "interrupted":
+                sighted = self.pending_id()
+                self.log(f"EXPLORE: {self.key.get(sighted, 'a sign')} sighted; going to its entrance")
+                continue
+            if res != "succeeded":
+                blacklist.append(goal[:2])
+                failures += 1
+                if room is not None:
+                    key = room.centroid
+                    room_failures[key] = room_failures.get(key, 0) + 1
+                    if room_failures[key] >= 2:
+                        inspected.append(key)
+                self.get_logger().warning(f"EXPLORE: stop failed ({res}); {failures} in a row")
+                if failures >= m["max_failed_goals"]:
+                    break
+                continue
+            failures = 0
+            if room is not None:
+                inspected.append(room.centroid)
+            self.dwell()
+        missing = [self.key[i] for i in self.key if i not in self.entrances]
+        if missing and m["require_all_markers"]:
+            raise MissionError(f"Exploration ended without confirming every entrance; missing {missing}")
+        self.name_rooms()
+
+    def name_rooms(self):
+        """room_1..3 = left to right as seen from the start heading (for the record)."""
+        x0, y0, yaw0 = self.result["start_pose"]
+        def lateral(mid):
+            sx, sy = self.entrances[mid]["sign_xy"]
+            return -math.sin(yaw0) * (sx - x0) + math.cos(yaw0) * (sy - y0)
+        for k, mid in enumerate(sorted(self.entrances, key=lateral, reverse=True)):
+            self.entrances[mid]["room"] = f"room_{k + 1}"
+        self.result["entrances"] = {e["label"]: e for e in self.entrances.values()}
+        self.log("EXPLORE done: " + ", ".join(
+            f"{e['room']}={e['label']}" for e in sorted(self.entrances.values(), key=lambda e: e["room"])))
+
+    def phase_park(self):
+        r = self.cfg["room"]
+        matches = [mid for mid, e in self.entrances.items() if e["label"] == self.target_fruit]
+        if len(matches) != 1:
+            raise MissionError(f"Expected exactly one room with {self.target_fruit}, found {len(matches)}")
+        mid = matches[0]
+        entrance = self.entrances[mid]
+        room = entrance["room"]
+        view = tuple(entrance["refined_view_pose"] or entrance["view_pose"])
+        self.log(f"PARK: {self.target_fruit} is in {room}; going to its entrance")
+        x, y, yaw = self.robot_pose()
+        if math.hypot(x - view[0], y - view[1]) > 0.15 or abs(wrap(yaw - view[2])) > 0.2:
+            self.go(view, f"{room} entrance")
+        self.stop_robot()
+        arrived_ns = self.get_clock().now().nanoseconds
+        stamps = self.confirm_reading(mid)  # camera: the right sign is in front of us
+        if stamps is None:
+            raise MissionError(f"PARK: cannot re-read {self.target_fruit} at the {room} entrance")
+        self.dwell()  # still frames for PnP; the LiDAR maps the room interior
+
+        # camera gives the sign bearing and identity, the live LiDAR gives the range
+        grid, _, _ = self.snapshot()
+        cam_xy, facing, source, _ = self.marker_geometry(mid, grid, since_ns=arrived_ns)
+        fused_xy, lidar = cam_xy, None
+        measured_range = self.lidar_range_towards(cam_xy)
+        if measured_range is not None:
+            rng, origin, bearing = measured_range
+            cam_range = math.hypot(cam_xy[0] - origin[0], cam_xy[1] - origin[1])
+            lidar = {"lidar_range_m": round(rng, 3), "camera_range_m": round(cam_range, 3)}
+            if abs(rng - cam_range) <= 0.3:
+                fused_xy = np.array([origin[0] + rng * math.cos(bearing), origin[1] + rng * math.sin(bearing)])
+            else:
+                self.get_logger().warning(f"PARK: LiDAR {rng:.2f} m and camera {cam_range:.2f} m disagree; "
+                                          "keeping the camera position")
+        grid, costmap, profile, _, _, _ = self.entrance_plan(mid, since_ns=arrived_ns, marker_xy=fused_xy)
+        park, method = park_pose(grid, costmap, profile, view, back_clearance=r["back_clearance"],
+                                 door_clearance=r["door_clearance"], side_clearance=r["side_clearance"],
+                                 fallback_from_wall=r["fallback_park_from_wall"])
+        if park is None:
+            raise MissionError(f"No safe parking pose inside {room}")
+        self.debug_poses["park"] = park
+        door = "none" if profile.t_door is None else f"{profile.t_door:.2f} m"
+        self.log(f"PARK {room}: sign {lidar or 'camera only'}, door {door} from the sign; "
+                 f"parking at ({park[0]:.2f}, {park[1]:.2f}, {park[2]:.2f}) by {method}")
+        measured = self.go(park, f"{room} parking")
+        self.stop_robot()
+        self.result["park"] = {"room": room, "fruit": self.target_fruit, "entrance_check_stamps_ns": stamps,
+                               "sensor_check": lidar, "pose": [round(v, 3) for v in park],
+                               "method": method, "measured_pose": [round(v, 3) for v in measured]}
+        self.log(f"PARKED in {room} at ({measured[0]:.2f}, {measured[1]:.2f}, {measured[2]:.2f})")
+        return room
+
+    def run(self):
+        self.wait_ready()
+        self.result["start_pose"] = [round(v, 3) for v in self.robot_pose()]
+        self.result["target_fruit"] = self.target_fruit
+        t0 = time.monotonic()
+        self.phase_explore()
+        self.result["explore_s"] = round(time.monotonic() - t0, 1)
+        room = self.phase_park()
+        self.result["total_s"] = round(time.monotonic() - t0, 1)
+        return room
+
+    # ------------------------------------------------------------------ output
+    def save_result(self, status):
+        self.result["status"] = status
+        with self.lock:
+            self.result["markers"] = {
+                self.key[mid]: {"id": mid, "xy": [round(float(v), 3) for v in est[0]], "observations": est[3]}
+                for mid, track in self.tracks.items() if (est := track.estimate()) is not None}
+        out = HERE / "results"
+        out.mkdir(exist_ok=True)
+        path = out / time.strftime("blind_%Y%m%d_%H%M%S.json")
+        path.write_text(json.dumps(self.result, indent=2))
+        self.log(f"Result written to {path}")
+
+    def publish_debug(self):
+        stamp = self.get_clock().now().to_msg()
+        markers = MarkerArray()
+
+        def base(ns, k, kind):
+            m = Marker()
+            m.header.frame_id, m.header.stamp, m.ns, m.id, m.type = "map", stamp, ns, k, kind
+            m.pose.orientation.w = 1.0
+            m.color.a = 1.0
+            return m
+
+        with self.lock:
+            estimates = {mid: t.estimate() for mid, t in self.tracks.items()}
+            seen = list(self.coverage.seen)
+        for k, (mid, est) in enumerate(estimates.items()):
+            if est is None:
+                continue
+            s = base("signs", k, Marker.SPHERE)
+            s.pose.position.x, s.pose.position.y, s.pose.position.z = float(est[0][0]), float(est[0][1]), 0.2
+            s.scale.x = s.scale.y = s.scale.z = 0.15
+            s.color.r, s.color.g = (0.1, 0.9) if self.confirmed(mid) else (1.0, 0.5)
+            text = base("labels", k, Marker.TEXT_VIEW_FACING)
+            text.pose = s.pose
+            text.pose.position.z = 0.5
+            text.scale.z = 0.2
+            text.color.r = text.color.g = text.color.b = 1.0
+            text.text = f"{mid}:{self.key[mid]}"
+            markers.markers += [s, text]
+        for k, (name, (x, y, yaw)) in enumerate(self.debug_poses.items()):
+            a = base("poses", k, Marker.ARROW)
+            a.pose.position.x, a.pose.position.y = float(x), float(y)
+            a.pose.orientation.z, a.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+            a.scale.x, a.scale.y, a.scale.z = 0.4, 0.06, 0.06
+            a.color.b = 1.0 if name == "goal" else 0.2
+            a.color.r = 1.0 if name == "park" else 0.2
+            a.color.g = 1.0 if name.startswith("view") else 0.2
+            markers.markers.append(a)
+        cells = base("camera_coverage", 0, Marker.CUBE_LIST)
+        cells.scale.x = cells.scale.y = 0.05
+        cells.scale.z = 0.02
+        cells.color.r, cells.color.g, cells.color.b, cells.color.a = 1.0, 0.8, 0.0, 0.6
+        cells.points = [Point(x=(kx + 0.5) * 0.05, y=(ky + 0.5) * 0.05, z=0.01) for kx, ky in seen]
+        markers.markers.append(cells)
+        self.debug_pub.publish(markers)
+
+
+def main():
+    cfg = yaml.safe_load((HERE / "config.yaml").read_text())
+    rclpy.init()
+    node = BlindSearch(cfg)
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
+    threading.Thread(target=executor.spin, daemon=True).start()
+    status = 1
+    try:
+        room = node.run()
+        node.log(f"MISSION COMPLETE: parked in {room}")
+        status = 0
+    except (MissionError, TransformException) as error:
+        node.get_logger().error(f"MISSION STOPPED: {error}")
+        node.stop_robot()
+    except KeyboardInterrupt:
+        node.stop_robot()
+    finally:
+        node.save_result("complete" if status == 0 else "stopped")
+        executor.shutdown(timeout_sec=1.0)
+        node.destroy_node()
+        rclpy.try_shutdown()
+    sys.exit(status)
+
+
+if __name__ == "__main__":
+    main()

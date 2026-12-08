@@ -1,0 +1,51 @@
+# Blind search settings (Lab 7 Task 3 extension). Values marked (scale) depend on
+# the arena size: these suit the SIM practice arena; the REAL arena is about half.
+
+camera:
+  image_topic: camera/video_raw          # decoded frames from `make decode`
+  camera_info_topic: camera/camera_info  # Gazebo publishes this in SIM
+  hfov_deg: 60.0                         # used only if no camera_info arrives
+  marker_side_m: null                    # null: black_square_m from the task file
+  still_linear_mps: 0.03                 # robot counts as stopped below these
+  still_angular_radps: 0.15
+  coverage_max_turn_radps: 0.6           # no coverage marks while turning faster
+
+coverage:                                # question 3: camera-aware search
+  max_range: 3.0                         # a sign counts as readable up to this range
+  max_incidence_deg: 50.0                # and at most this far off frontal
+  fov_fraction: 0.8
+  candidate_spacing: 0.20
+  candidate_max_cost: 45                 # 0..98 Nav2 cost: >= ~0.41 m from walls
+  pocket_opening_radius: 0.6             # (scale) > half a door, < half the corridor
+  pocket_wall_weight: 3.0
+  unknown_weight: 0.3
+  travel_weight: 0.5
+  min_gain: 2.0                          # safety net: smallest useful view (rays)
+  room_look_min_gain: 8.0                # a room is worth a look if this much is unseen
+  room_min_area: 0.5                     # (scale) m^2; smaller pockets are not rooms
+  room_match_radius: 0.8                 # (scale) same room across map updates
+
+room:                                    # questions 1 and 2
+  side_cap: 2.0                          # (scale) lateral free run that means "corridor"
+  outside_margin: 0.45                   # entrance stop: this far outside the door line
+  min_outside: 0.30
+  max_outside: 1.00
+  max_view_angle_deg: 20.0
+  view_max_cost: 45
+  back_clearance: 0.45                   # parking: robot centre from the back wall
+  door_clearance: 0.30                   # parking: robot centre inside the door line
+  side_clearance: 0.30
+  fallback_view_distance: 2.0            # used only when no door line is found
+  fallback_park_from_wall: 0.8
+
+mission:
+  search_timeout_s: 900
+  goal_timeout_s: 120
+  max_failed_goals: 6
+  dwell_s: 1.0                           # pause at each stop for fresh frames
+  max_confirm_attempts: 2                # per sign: trips to its entrance before giving up
+  confirm_frames: 3                      # consecutive fresh frames to accept a reading
+  confirm_timeout_s: 10
+  require_all_markers: true              # read every sign before parking
+  position_tolerance_m: 0.25
+  heading_tolerance_rad: 0.35

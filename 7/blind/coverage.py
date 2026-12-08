@@ -1,0 +1,370 @@
+"""Camera-aware next-best-view search (replaces LiDAR-only frontier exploration).
+
+Why: LiDAR frontiers are "done" once the 360-degree LiDAR has seen every wall,
+but a sign is only readable when the 60-degree camera faces it from a short,
+fairly frontal range. A room can be fully mapped while its sign was never in
+the camera view, so frontier exploration may stop (or wander) without having
+read every sign.
+
+How: keep a set of wall-surface cells the *camera* has looked at (within the
+reading range and incidence limit). A candidate stop (x, y, yaw) is scored by
+how many not-yet-seen wall cells it would bring into the camera view, plus a
+small bonus for rays that end in unknown space (the LiDAR frontier term),
+divided by the travel cost.
+
+Two tiers keep it fast but complete:
+
+1. "outside": stops only in the main open area (the corridor). Signs face out
+   through their doorway so they can be read from outside the room; looking
+   into every room-like pocket from the corridor finds them in a few stops.
+   Pocket walls (room back/side walls) are weighted higher than corridor walls.
+2. "inside": stops anywhere reachable, including inside pockets, as a safety
+   net for signs that cannot be seen from the corridor.
+
+Pockets are free space that a morphological opening cuts off from the largest
+open region, i.e. rooms behind a doorway or passages narrower than the corridor.
+
+The search ends when no reachable stop can see any unseen wall, so it cannot
+loop forever: the set of wall cells is finite and each visit removes some.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+
+import cv2
+import numpy as np
+
+from grid import Grid, cast_rays, incidence_cos, reachable_mask
+
+
+@dataclass
+class CoverageSettings:
+    hfov_rad: float = math.pi / 3
+    fov_fraction: float = 0.8           # only count the central part of the image
+    max_range: float = 3.0              # metres at which a sign is still readable
+    min_range: float = 0.25
+    max_incidence_deg: float = 50.0     # steeper views do not count as "seen"
+    ray_step_deg: float = 2.0
+    candidate_spacing: float = 0.20
+    candidate_max_cost: int = 55        # keep stops away from walls (0..98 scale)
+    unknown_weight: float = 0.3
+    travel_weight: float = 0.5          # per metre
+    min_gain: float = 2.0               # rays; a 0.24 m sign at 3 m is about 2-3 rays
+    room_look_min_gain: float = 8.0     # a room still worth a look shows this many unseen rays
+    room_min_area: float = 0.5          # m^2; smaller pockets are not rooms
+    room_match_radius: float = 0.8      # m; same room across map updates (centroid distance)
+    blacklist_radius: float = 0.35
+    pocket_opening_radius: float = 0.6  # > half a doorway, < half the corridor width
+    pocket_min_area: float = 0.15       # m^2; ignore slivers
+    pocket_wall_weight: float = 3.0     # room walls count more than corridor walls
+
+
+def pocket_mask(grid: Grid, opening_radius: float, min_area: float) -> np.ndarray:
+    """Free cells outside the main open area after a morphological opening.
+
+    The opening erases passages narrower than 2 * opening_radius, so rooms
+    behind a doorway either vanish or split off from the largest open region.
+    """
+    return split_free(grid, opening_radius, min_area)[1]
+
+
+def split_free(grid: Grid, opening_radius: float, min_area: float):
+    """(corridor core, pockets) of the free space.
+
+    core: the largest region the opening disk sweeps, *not* grown back. The disk
+    cannot pass a doorway narrower than its diameter, so the core stops about at
+    the door line; it is where a stop that looks *into* a room may stand.
+    pockets: free cells outside the core grown back by the disk radius (rooms).
+    Growing back keeps corridor corners out of the pockets, but it also hands
+    the front part of every room to the corridor, which is why stops are taken
+    from the core instead.
+    """
+    free = grid.free.astype(np.uint8)
+    r = max(1, int(round(opening_radius / grid.resolution)))
+    disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+    opened = cv2.morphologyEx(free, cv2.MORPH_OPEN, disk)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=4)
+    if count <= 1:
+        return np.zeros(free.shape, dtype=bool), free.astype(bool)
+    main = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    core = labels == main
+    # grow the main region back by the opening radius: corners of the corridor
+    # that only the disk could not reach are still "outside"
+    main_region = cv2.dilate(core.astype(np.uint8), disk) > 0
+    pockets = (free > 0) & ~main_region
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(pockets.astype(np.uint8), connectivity=8)
+    min_cells = min_area / grid.resolution ** 2
+    small = np.zeros(count, dtype=bool)
+    small[1:] = stats[1:, cv2.CC_STAT_AREA] < min_cells
+    pockets[small[labels]] = False
+    return core, pockets
+
+
+def sign_rooms(grid: Grid, labels: np.ndarray, signs, t_min=0.1, t_max=1.0, step=0.05) -> set:
+    """Labels of the pockets that hold a confirmed sign.
+
+    A sign hangs on its room's back wall and faces into the room, so walking
+    from the sign along its facing direction enters that room's pocket first.
+    Recomputed from the sign on every map, so it does not drift with the map.
+    """
+    found = set()
+    for xy, facing in signs:
+        for t in np.arange(t_min, t_max + 1e-9, step):
+            ix, iy = grid.to_cell(np.array([xy[0] + t * facing[0]]), np.array([xy[1] + t * facing[1]]))
+            if 0 <= ix[0] < grid.width and 0 <= iy[0] < grid.height and labels[iy[0], ix[0]] > 0:
+                found.add(int(labels[iy[0], ix[0]]))
+                break
+    return found
+
+
+class CameraCoverage:
+    """Wall cells already inspected by the camera, keyed in world coordinates.
+
+    Keys survive SLAM map growth (origin/size changes) because they are
+    world-anchored; each mark also covers the 8 neighbours to tolerate small
+    map shifts.
+    """
+
+    def __init__(self, resolution: float, settings: CoverageSettings | None = None):
+        self.resolution = resolution
+        self.settings = settings or CoverageSettings()
+        self.seen: set[tuple[int, int]] = set()
+
+    def snapshot(self) -> "CameraCoverage":
+        """Independent copy, so planning can run while frames keep marking."""
+        copy = CameraCoverage(self.resolution, self.settings)
+        copy.seen = set(self.seen)
+        return copy
+
+    def _key(self, x, y):
+        return int(math.floor(x / self.resolution)), int(math.floor(y / self.resolution))
+
+    def _visible_wall_rays(self, grid: Grid, x: float, y: float, angles):
+        s = self.settings
+        dist, kind, ix, iy, bx, by = cast_rays(grid, x, y, angles, s.max_range)
+        frontal = incidence_cos(grid, bx, by, angles) >= math.cos(math.radians(s.max_incidence_deg))
+        wall = (kind == 1) & frontal & (dist >= s.min_range)
+        return wall, kind, dist, ix, iy
+
+    def mark(self, grid: Grid, x: float, y: float, yaw: float) -> int:
+        """Record what the camera at (x, y, yaw) is looking at. Returns new cells."""
+        s = self.settings
+        half = 0.5 * s.hfov_rad * s.fov_fraction
+        angles = yaw + np.arange(-half, half + 1e-9, math.radians(1.0))
+        wall, _, _, ix, iy = self._visible_wall_rays(grid, x, y, angles)
+        before = len(self.seen)
+        wx, wy = grid.to_world(ix[wall], iy[wall])
+        for px, py in zip(wx, wy):
+            kx, ky = self._key(px, py)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    self.seen.add((kx + dx, ky + dy))
+        return len(self.seen) - before
+
+    def unseen_faces(self, grid: Grid) -> np.ndarray:
+        faces = grid.faces.copy()
+        cy, cx = np.nonzero(faces)
+        if len(cx):
+            wx, wy = grid.to_world(cx, cy)
+            kx = np.floor(wx / self.resolution).astype(np.int64)
+            ky = np.floor(wy / self.resolution).astype(np.int64)
+            seen = np.fromiter(((a, b) in self.seen for a, b in zip(kx, ky)), bool, len(kx))
+            faces[cy[seen], cx[seen]] = False
+        return faces
+
+    def remaining(self, grid: Grid) -> int:
+        """Unseen wall-face cells, for logging."""
+        return int(self.unseen_faces(grid).sum())
+
+    def candidates(self, grid: Grid, costmap: Grid, robot_xy, blacklist=()):
+        s = self.settings
+        reachable = reachable_mask(costmap, *robot_xy)
+        k = max(1, int(round(s.candidate_spacing / costmap.resolution)))
+        mask = reachable & (costmap.data >= 0) & (costmap.data <= s.candidate_max_cost)
+        sub = np.zeros_like(mask)
+        sub[::k, ::k] = True
+        cy, cx = np.nonzero(mask & sub)
+        if not len(cx):
+            return np.empty(0), np.empty(0)
+        wx, wy = costmap.to_world(cx, cy)
+        on_free = grid.values(wx, wy)
+        keep = (on_free >= 0) & (on_free <= grid.free_threshold)
+        for bx, by in blacklist:
+            keep &= np.hypot(wx - bx, wy - by) > s.blacklist_radius
+        return wx[keep], wy[keep]
+
+    def next_view(self, grid: Grid, costmap: Grid, robot_xy, blacklist=(), mode="all", signs=()):
+        """Best (x, y, yaw, gain, score, tier) stop, or None when nothing is left to see.
+
+        mode "rooms" (goal-oriented): stops in the corridor only, and only the
+        unseen walls of room-like pockets count; unknown space and corridor
+        walls never justify a stop on their own (no map-completion trips).
+        tier is then "rooms".
+
+        mode "all" (safety net): every unseen wall counts and unknown space adds
+        a bonus; tier is "outside" while a corridor stop still sees something,
+        then "inside" (stops anywhere reachable, including inside rooms).
+
+        signs: (xy, facing) of confirmed signs. A room holds one sign, so the
+        walls of a room whose sign is confirmed no longer count, and no stop is
+        placed inside it.
+        """
+        s = self.settings
+        unseen = self.unseen_faces(grid)
+        if not unseen.any():
+            return None
+        pockets = pocket_mask(grid, s.pocket_opening_radius, s.pocket_min_area)
+        done = np.zeros(pockets.shape, dtype=bool)
+        if signs:
+            _, labels = cv2.connectedComponents(pockets.astype(np.uint8), connectivity=8)
+            done = np.isin(labels, list(sign_rooms(grid, labels, signs)))
+            unseen = unseen & ~(cv2.dilate(done.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
+            if not unseen.any():
+                return None
+        near_pocket = cv2.dilate(pockets.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        if mode == "rooms":
+            unseen = unseen & near_pocket
+            if not unseen.any():
+                return None
+            weight = np.ones(unseen.shape)
+        else:
+            weight = np.where(near_pocket, s.pocket_wall_weight, 1.0)
+        wx, wy = self.candidates(grid, costmap, robot_xy, blacklist)
+        if not len(wx):
+            return None
+        gx, gy = grid.to_cell(wx, wy)
+        cell = (np.clip(gy, 0, grid.height - 1), np.clip(gx, 0, grid.width - 1))
+        keep = ~done[cell]  # nothing left to find inside a room whose sign is confirmed
+        wx, wy, in_pocket = wx[keep], wy[keep], pockets[cell][keep]
+
+        step = math.radians(s.ray_step_deg)
+        angles = np.arange(0.0, 2 * math.pi, step)
+        n = len(angles)
+        window = max(1, int(round(s.hfov_rad * s.fov_fraction / step)))
+        kernel = np.ones(window)
+        best = {"rooms": None, "outside": None, "inside": None}
+        for x, y, inside in zip(wx, wy, in_pocket):
+            if mode == "rooms" and inside:
+                continue
+            wall, kind, dist, ix, iy = self._visible_wall_rays(grid, x, y, angles)
+            useful = np.zeros(n)
+            hit = np.zeros(n, dtype=bool)
+            hit[wall] = unseen[iy[wall], ix[wall]]
+            useful[hit] = weight[iy[hit], ix[hit]]
+            if mode != "rooms":  # the safety net may also extend the map
+                useful += ((kind == 2) & (dist < s.max_range)) * s.unknown_weight
+            if not useful.any():
+                continue
+            # circular sliding window: the gain of every heading at once
+            ext = np.concatenate([useful, useful[:window - 1]])
+            sums = np.convolve(ext, kernel, mode="valid")[:n]
+            j = int(np.argmax(sums))
+            gain = float(sums[j])
+            if gain < s.min_gain:
+                continue
+            travel = math.hypot(x - robot_xy[0], y - robot_xy[1])
+            score = gain / (1.0 + s.travel_weight * travel)
+            yaw = angles[j] + 0.5 * (window - 1) * step
+            yaw = math.atan2(math.sin(yaw), math.cos(yaw))
+            tiers = ("rooms",) if mode == "rooms" else (("inside",) if inside else ("outside", "inside"))
+            for tier in tiers:
+                if best[tier] is None or score > best[tier][4]:
+                    best[tier] = (float(x), float(y), yaw, gain, score, tier)
+        return best["rooms"] or best["outside"] or best["inside"]
+
+
+@dataclass
+class RoomLook:
+    x: float
+    y: float
+    yaw: float
+    gain: float
+    score: float
+    centroid: tuple          # room-like pocket centroid (its identity)
+    area: float
+
+
+def room_regions(grid: Grid, settings: CoverageSettings):
+    """Label image of room-like pockets (0 = none), their (centroid, area), and the corridor core."""
+    core, pockets = split_free(grid, settings.pocket_opening_radius, settings.pocket_min_area)
+    count, labels, stats, centroids = cv2.connectedComponentsWithStats(
+        pockets.astype(np.uint8), connectivity=8)
+    rooms = {}
+    min_cells = settings.room_min_area / grid.resolution ** 2
+    for k in range(1, count):
+        if stats[k, cv2.CC_STAT_AREA] >= min_cells:
+            cx, cy = grid.to_world(centroids[k][0] - 0.5, centroids[k][1] - 0.5)
+            rooms[k] = ((float(cx), float(cy)), stats[k, cv2.CC_STAT_AREA] * grid.resolution ** 2)
+        else:
+            labels[labels == k] = 0
+    return labels, rooms, core
+
+
+def next_room_look(coverage: CameraCoverage, grid: Grid, costmap: Grid, robot_xy,
+                   inspected=(), blacklist=(), signs=()):
+    """Goal-oriented step: one look into a room not yet looked into.
+
+    The room picked is the one with the highest score = gain / (1 + travel_weight
+    * distance): its unseen walls visible from the stop, discounted by travel.
+
+    Room-like pockets come from the live map. For each one that has not been
+    inspected (by centroid), the best corridor stop and heading is the one that
+    sees most of *that room's* unseen walls (normally just outside its doorway,
+    looking in). Rooms already seen well enough (e.g. from the start spin) are
+    skipped. Returns a RoomLook or None when every room has been looked into.
+
+    signs: (xy, facing) of confirmed signs. A room holds one sign, so a room
+    whose sign is confirmed is done and never looked into again.
+    Stops stand in the corridor core (not inside any room): a sign faces out
+    through its doorway, so it is read from outside, and side walls that are
+    only visible from inside a room cannot pull the robot in.
+    """
+    s = coverage.settings
+    labels, rooms, core = room_regions(grid, s)
+    done = sign_rooms(grid, labels, signs)
+    todo = {k: v for k, v in rooms.items() if k not in done
+            and all(math.hypot(v[0][0] - c[0], v[0][1] - c[1]) > s.room_match_radius for c in inspected)}
+    if not todo:
+        return None
+    # each wall cell belongs to the room it borders (label dilated onto the walls)
+    wall_room = cv2.dilate(labels.astype(np.uint16), np.ones((5, 5), np.uint8))
+    unseen = coverage.unseen_faces(grid)
+    wx, wy = coverage.candidates(grid, costmap, robot_xy, blacklist)
+    if not len(wx):
+        return None
+    gx, gy = grid.to_cell(wx, wy)
+    outside = core[np.clip(gy, 0, grid.height - 1), np.clip(gx, 0, grid.width - 1)]
+    wx, wy = wx[outside], wy[outside]
+
+    step = math.radians(s.ray_step_deg)
+    angles = np.arange(0.0, 2 * math.pi, step)
+    n = len(angles)
+    window = max(1, int(round(s.hfov_rad * s.fov_fraction / step)))
+    kernel = np.ones(window)
+    best = {}
+    for x, y in zip(wx, wy):
+        wall, _, _, ix, iy = coverage._visible_wall_rays(grid, x, y, angles)
+        room_of_ray = np.zeros(n, dtype=np.int64)
+        useful = wall.copy()
+        useful[wall] = unseen[iy[wall], ix[wall]]
+        room_of_ray[useful] = wall_room[iy[useful], ix[useful]]
+        travel = math.hypot(x - robot_xy[0], y - robot_xy[1])
+        for k in set(room_of_ray[useful].tolist()) & todo.keys():
+            hits = (room_of_ray == k).astype(float)
+            ext = np.concatenate([hits, hits[:window - 1]])
+            sums = np.convolve(ext, kernel, mode="valid")[:n]
+            j = int(np.argmax(sums))
+            gain = float(sums[j])
+            score = gain / (1.0 + s.travel_weight * travel)
+            if k not in best or score > best[k].score:
+                yaw = angles[j] + 0.5 * (window - 1) * step
+                best[k] = RoomLook(float(x), float(y), math.atan2(math.sin(yaw), math.cos(yaw)),
+                                   gain, score, todo[k][0], todo[k][1])
+    # rooms with too little left to see count as inspected already
+    worth = [look for look in best.values() if look.gain >= s.room_look_min_gain]
+    if not worth:
+        return None
+    # best trade-off between new wall seen and travel: score = gain / (1 + travel_weight * d)
+    return max(worth, key=lambda look: look.score)

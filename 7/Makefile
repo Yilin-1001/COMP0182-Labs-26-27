@@ -51,7 +51,7 @@ EXPLORE_REV := 326cf8a0b487c34246bb8f3326afbcd69576dc60
 EXPLORE_PATCH := $(abspath patches/explore_lite_viewpoints.patch)
 
 .PHONY: mast-head help require-robot require-sim build sim localise mapping nav \
-	rviz teleop pose explore decode mission check check-hardware
+	rviz teleop pose explore decode mission check check-hardware blind blind-test
 
 mast-head:
 	@printf '$(COLOUR_CYAN)==>$(COLOUR_RESET) Lab 7: ArUco Markers and CV\n'
@@ -135,6 +135,14 @@ decode: ## Decode H.264 and publish ArUco frames for RViz
 mission: ## Run the autonomous marker mission with recorded poses
 	@$(ROS_OVERLAY) exec ros2 run mission autonomous_search.py --ros-args \
 		-r "__ns:=/$$ROBOT_NAME" -p "robot_name:=$$ROBOT_NAME" -p "use_sim_time:=$$USE_SIM_TIME"
+
+##@ Blind search (Task 3 extension)
+blind: ## Find the signs without a map, read each entrance, park in the target room
+	@$(ROS_OVERLAY) exec python3 blind/blind_search.py --ros-args \
+		-p "robot_name:=$$ROBOT_NAME" -p "use_sim_time:=$$USE_SIM_TIME"
+
+blind-test: ## Offline checks of the blind-search geometry on the SIM map
+	@python3 blind/tests/test_offline.py
 
 ##@ Checks
 check-hardware: ## Check the configured TurtleBot is visible
