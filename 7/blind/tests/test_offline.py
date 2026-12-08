@@ -83,6 +83,25 @@ class GeometryTests(unittest.TestCase):
             self.assertLess(t_park, profile.t_door - 0.25)
 
 
+class CoverageTests(unittest.TestCase):
+    def test_safety_net_heads_for_unmapped_space_once_every_wall_is_seen(self):
+        """A 2 x 2.5 m area whose walls the camera has all seen, with a gap to unmapped space:
+        the safety net still has somewhere to go (the gap), instead of ending the search."""
+        data = np.full((60, 80), -1, dtype=np.int16)    # 4 x 3 m, unknown
+        data[4:57, 4:47] = 100                           # walls ...
+        data[5:56, 5:46] = 0                             # ... around a free area
+        data[25:36, 46:51] = 0                           # gap in the right wall, then unknown
+        grid = Grid(data, 0.05, 0.0, 0.0)
+        coverage = CameraCoverage(grid.resolution, CoverageSettings())
+        cy, cx = np.nonzero(grid.faces)
+        for wx, wy in zip(*grid.to_world(cx, cy)):
+            coverage.seen.add(coverage._key(wx, wy))
+        self.assertEqual(coverage.remaining(grid), 0)
+        stop = coverage.next_view(grid, inflate(grid), (1.25, 1.5), mode="all")
+        self.assertIsNotNone(stop)
+        self.assertEqual(stop[5], "outside")
+
+
 class SpawnTests(unittest.TestCase):
     """START=random / hidden for `make sim` (scripts/spawn.py)."""
 
@@ -350,6 +369,15 @@ class SearchTests(unittest.TestCase):
                         self.assertFalse(in_fruit_room(xy, *rooms[mid]),
                                          f"stop {np.round(xy, 2)} inside the confirmed room of id {mid} "
                                          f"(start {np.round(start_arena, 2)}, progressive={progressive})")
+
+    def test_search_with_a_growing_map(self):
+        """As in a real run the map grows with the LiDAR; every start still confirms all 3 entrances."""
+        for start_arena in self.all_starts():
+            confirmed, stops, travelled = self.run_search(SimArena.world(start_arena), progressive=True)
+            explore = sum(1 for s in stops if s[0] != "confirm")
+            print(f"\ngrowing map, start {np.round(start_arena, 2)}: {explore} explore + "
+                  f"{len(stops) - explore} confirm stops, {travelled:.1f} m")
+            self.assertEqual(len(confirmed), 3, start_arena)
 
     def test_room_looks_stay_outside_the_fruit_rooms(self):
         """A room-look stop never stands inside a fruit room (behind its door line)."""

@@ -24,8 +24,9 @@ Two tiers keep it fast but complete:
 Pockets are free space that a morphological opening cuts off from the largest
 open region, i.e. rooms behind a doorway or passages narrower than the corridor.
 
-The search ends when no reachable stop can see any unseen wall, so it cannot
-loop forever: the set of wall cells is finite and each visit removes some.
+The search ends when no reachable stop can see any unseen wall or unknown
+space, so it cannot loop forever: the wall cells and the unmapped area are
+finite and each visit removes some.
 """
 
 from __future__ import annotations
@@ -217,7 +218,9 @@ class CameraCoverage:
 
         mode "all" (safety net): every unseen wall counts and unknown space adds
         a bonus; tier is "outside" while a corridor stop still sees something,
-        then "inside" (stops anywhere reachable, including inside rooms).
+        then "inside" (stops anywhere reachable, including inside rooms). It
+        returns None only when no stop sees min_gain of unseen wall or unknown
+        space, so a map whose walls were all seen still grows at its edges.
 
         signs: (xy, facing) of confirmed signs. A room holds one sign, so the
         walls of a room whose sign is confirmed no longer count, and no stop is
@@ -228,7 +231,9 @@ class CameraCoverage:
         """
         s = self.settings
         unseen = self.unseen_faces(grid)
-        if not unseen.any():
+        # "all" goes on without unseen walls: unknown space beyond the map's edge still
+        # earns a stop, otherwise a small first map with every wall seen ends the search
+        if mode == "rooms" and not unseen.any():
             return None
         pockets = pocket_mask(grid, s.pocket_opening_radius, s.pocket_min_area)
         done = np.zeros(pockets.shape, dtype=bool)
@@ -239,7 +244,7 @@ class CameraCoverage:
             done |= room_box_mask(grid, room_boxes)
         if done.any():
             unseen = unseen & ~(cv2.dilate(done.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
-            if not unseen.any():
+            if mode == "rooms" and not unseen.any():
                 return None
         near_pocket = cv2.dilate(pockets.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
         if mode == "rooms":
