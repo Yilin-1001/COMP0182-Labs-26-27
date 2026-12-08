@@ -99,6 +99,18 @@ def room_profile(grid: Grid, marker, facing, *, t_start: float = 0.10,
     return profile
 
 
+def rooms_left_to_right(signs) -> list:
+    """Keys of ``signs`` (key -> (sign xy, facing unit vector)) ordered left to right as
+    seen by someone standing in front of the signs and looking at them.
+
+    Depends only on the signs, not on the start pose or heading.
+    """
+    facing = sum(np.asarray(n, float) for _, n in signs.values())
+    look = -facing / (np.linalg.norm(facing) or 1.0)
+    left = np.array([-look[1], look[0]])
+    return sorted(signs, key=lambda k: float(np.dot(np.asarray(signs[k][0], float), left)), reverse=True)
+
+
 def _pose_facing(point, target):
     return (float(point[0]), float(point[1]),
             math.atan2(target[1] - point[1], target[0] - point[0]))

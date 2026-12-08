@@ -20,6 +20,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from sim_assets import arena_pose_to_world, load_task
+from spawn import read_record
 
 
 def _stop_session(event, context):
@@ -83,7 +84,7 @@ def _launch_nodes(context):
     config = Path(__file__).resolve().parents[1] / "config"
     tuning = _tuning_parameters(config / "amcl_tuning.yaml")
 
-    # in Lab 7, SIM starts at known A; REAL retains manual 2D Pose Estimate
+    # in Lab 7, SIM starts at its recorded spawn (A by default); REAL retains manual 2D Pose Estimate
     seed_start = LaunchConfiguration("seed_start").perform(context) == "true"
     if seed_start and LaunchConfiguration("use_sim_time").perform(context) != "true":
         raise ValueError("Never seed a physical robot using SIM practice A")
@@ -92,7 +93,8 @@ def _launch_nodes(context):
     if seed_start:
         task = load_task(ROOT / "config/static/sim_task.yaml")
         geometry = json.loads((ROOT / "config/static/arena.json").read_text())
-        x, y, yaw = arena_pose_to_world(geometry, task["start"]["pose_arena"])
+        record = read_record()  # the SIM launch records where it spawned the robot
+        x, y, yaw = arena_pose_to_world(geometry, record["pose_arena"] if record else task["start"]["pose_arena"])
         initial_pose = {"set_initial_pose": True, "always_reset_initial_pose": True,
                         "initial_pose.x": x, "initial_pose.y": y,
                         "initial_pose.z": 0.0, "initial_pose.yaw": yaw}

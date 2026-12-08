@@ -1,7 +1,7 @@
 -include .env
 
 # record caller origins before assigning defaults
-$(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI MAP TURTLEBOT3_MODEL CAMERA_TOPIC,\
+$(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI MAP TURTLEBOT3_MODEL CAMERA_TOPIC START SEED,\
   $(eval ENV_ORIGIN_$(name) := $(origin $(name))))
 
 ##@ Variables
@@ -21,14 +21,18 @@ export MAP ?= maps/arena.yaml
 export TURTLEBOT3_MODEL ?= burger
 ## Override the decoded image topic for the camera check
 export CAMERA_TOPIC ?=
+## SIM spawn: A, random, hidden (no sign in sight) or arena x,y,yaw
+export START ?= A
+## Seed for START=random or hidden (empty: a new one each launch)
+export SEED ?=
 
 # make settings
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 # configuration: .env, shell, defaults
-DEFAULT_VARS := USE_SIM_TIME ROS_LOCALHOST_ONLY GUI MAP TURTLEBOT3_MODEL
-CONFIG_VARS := ROBOT_NAME ROS_DOMAIN_ID $(DEFAULT_VARS) CAMERA_TOPIC
+DEFAULT_VARS := USE_SIM_TIME ROS_LOCALHOST_ONLY GUI MAP TURTLEBOT3_MODEL START
+CONFIG_VARS := ROBOT_NAME ROS_DOMAIN_ID $(DEFAULT_VARS) CAMERA_TOPIC SEED
 
 # mast-head
 COLOUR_RESET  := \033[0m
@@ -90,8 +94,9 @@ build: mast-head ## Build the Humble planner and mission packages
 	@$(ROS_BASE) mkdir -p ros2_ws && cd ros2_ws && colcon build --base-paths ../packages --symlink-install --packages-up-to planner mission
 
 ##@ Simulation and navigation
-sim: ## Start Gazebo in simulation time
-	@$(ROS_BASE) exec ros2 launch ./launch/sim.launch.py "robot_name:=$$ROBOT_NAME" "gui:=$$GUI"
+sim: ## Start Gazebo in simulation time (START=random or hidden for a random spawn)
+	@$(ROS_BASE) exec ros2 launch ./launch/sim.launch.py "robot_name:=$$ROBOT_NAME" "gui:=$$GUI" \
+		"start:=$$START" "spawn_seed:=$$SEED"
 
 localise: ## Start the supplied map and AMCL
 	@$(ROS_BASE) exec ros2 launch ./launch/amcl.launch.py "robot_name:=$$ROBOT_NAME" "map_file:=$$MAP" "use_sim_time:=$$USE_SIM_TIME" "seed_start:=$$USE_SIM_TIME"

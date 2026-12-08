@@ -63,7 +63,8 @@ from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
 from grid import Grid, wall_facing  # noqa: E402
-from room_geometry import park_pose, room_profile, view_pose  # noqa: E402
+from room_geometry import park_pose, room_profile, rooms_left_to_right, view_pose  # noqa: E402
+from spawn import read_record as read_spawn_record  # noqa: E402
 from vision import MarkerTrack, default_intrinsics, make_detector, observe, quaternion_matrix  # noqa: E402
 
 
@@ -672,12 +673,13 @@ class BlindSearch(Node):
         self.name_rooms()
 
     def name_rooms(self):
-        """room_1..3 = left to right as seen from the start heading (for the record)."""
-        x0, y0, yaw0 = self.result["start_pose"]
-        def lateral(mid):
-            sx, sy = self.entrances[mid]["sign_xy"]
-            return -math.sin(yaw0) * (sx - x0) + math.cos(yaw0) * (sy - y0)
-        for k, mid in enumerate(sorted(self.entrances, key=lateral, reverse=True)):
+        """room_1..3 = left to right as seen by someone facing the signs (for the record).
+
+        Uses the signs' own facing, not the start heading, so the names do not depend
+        on where or which way the robot was spawned.
+        """
+        signs = {mid: (self.entrances[mid]["sign_xy"], self.sign_axes[mid][1]) for mid in self.entrances}
+        for k, mid in enumerate(rooms_left_to_right(signs)):
             self.entrances[mid]["room"] = f"room_{k + 1}"
         self.result["entrances"] = {e["label"]: e for e in self.entrances.values()}
         self.log("EXPLORE done: " + ", ".join(
@@ -738,6 +740,8 @@ class BlindSearch(Node):
     def run(self):
         self.wait_ready()
         self.result["start_pose"] = [round(v, 3) for v in self.robot_pose()]
+        if self.get_parameter("use_sim_time").value and (spawn := read_spawn_record()):
+            self.result["sim_spawn"] = spawn  # where the SIM launch put the robot (arena frame)
         self.result["target_fruit"] = self.target_fruit
         t0 = time.monotonic()
         self.phase_explore()

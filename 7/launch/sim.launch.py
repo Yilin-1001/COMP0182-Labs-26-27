@@ -39,7 +39,14 @@ def _launch_nodes(context):
     spec.loader.exec_module(assets)
     geometry = json.loads((lab_dir / "config/static/arena.json").read_text())
     task = assets.load_task(Path(LaunchConfiguration("task_config").perform(context)))
-    x, y, yaw = assets.arena_pose_to_world(geometry, task["start"]["pose_arena"])
+    spec = importlib.util.spec_from_file_location("lab7_spawn", lab_dir / "scripts/spawn.py")
+    spawn = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(spawn)
+    start, record = spawn.resolve_start(LaunchConfiguration("start").perform(context),
+                                        LaunchConfiguration("spawn_seed").perform(context), geometry, task)
+    x, y, yaw = assets.arena_pose_to_world(geometry, start)
+    spawn.write_record(record, (x, y, yaw))  # AMCL seeds and blind search records from this
+    print(f"[sim.launch] {spawn.describe(record)}", flush=True)
 
     gazebo_ros = Path(get_package_share_directory("gazebo_ros"))
     burger = Path(get_package_share_directory("turtlebot3_gazebo"))
@@ -121,6 +128,13 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "task_config", default_value=str(Path(__file__).resolve().parents[1] / "config/static/sim_task.yaml"),
             description="SIM practice marker placements and start pose",
+        ),
+        DeclareLaunchArgument(
+            "start", default_value="A",
+            description="Spawn: A, random, hidden (no sign in sight) or an arena pose x,y,yaw",
+        ),
+        DeclareLaunchArgument(
+            "spawn_seed", default_value="", description="Seed for start:=random or hidden; empty picks one",
         ),
         OpaqueFunction(function=_launch_nodes),
     ])

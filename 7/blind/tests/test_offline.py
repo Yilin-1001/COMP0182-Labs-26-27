@@ -17,7 +17,8 @@ sys.path[:0] = [str(LAB / "blind"), str(LAB / "scripts")]
 
 from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
 from grid import Grid, inflate, line_of_sight, wall_facing  # noqa: E402
-from room_geometry import park_pose, room_profile, view_pose  # noqa: E402
+from room_geometry import park_pose, room_profile, rooms_left_to_right, view_pose  # noqa: E402
+import spawn  # noqa: E402
 from sim_assets import arena_pose_to_world, load_task  # noqa: E402
 
 
@@ -80,6 +81,44 @@ class GeometryTests(unittest.TestCase):
             self.assertGreaterEqual(math.hypot(park[0] - view[0], park[1] - view[1]), 0.3)
             t_park = float(np.dot(np.array(park[:2]) - m, n))
             self.assertLess(t_park, profile.t_door - 0.25)
+
+
+class SpawnTests(unittest.TestCase):
+    """START=random / hidden for `make sim` (scripts/spawn.py)."""
+
+    def test_same_seed_same_pose(self):
+        g, t = SimArena.geometry, SimArena.task
+        for mode in ("random", "hidden"):
+            self.assertEqual(spawn.resolve_start(mode, 7, g, t)[0], spawn.resolve_start(mode, 7, g, t)[0])
+        self.assertEqual(spawn.resolve_start("A", "", g, t)[0], list(t["start"]["pose_arena"]))
+        self.assertEqual(spawn.resolve_start("1.0,1.0,0.5", "", g, t)[0], [1.0, 1.0, 0.5])
+        with self.assertRaises(ValueError):
+            spawn.resolve_start("0.1,0.1,0", "", g, t)  # inside the perimeter wall
+
+    def test_spawns_are_free_outside_the_rooms_and_hidden_sees_no_sign(self):
+        g, t = SimArena.geometry, SimArena.task
+        # start A looks straight into the middle room: that is what made it easy
+        self.assertTrue(spawn.visible_signs(g, t, *t["start"]["pose_arena"][:2]))
+        for mode in ("random", "hidden"):
+            for seed in range(200):
+                x, y, _ = spawn.resolve_start(mode, seed, g, t)[0]
+                self.assertGreaterEqual(spawn.clearance(g, x, y) + 1e-9, spawn.CLEARANCE_M)
+                self.assertLess(y, spawn.room_line_y(g))
+                # free on the shipped map, ~0.4 m from the rasterised walls (inscribed: 99 at 0.15 m)
+                self.assertLessEqual(SimArena.costmap.value(*SimArena.world([x, y, 0.0])[:2]), 50, (mode, seed))
+                if mode == "hidden":
+                    self.assertEqual(spawn.visible_signs(g, t, x, y), [], (seed, x, y))
+                    for _, m, _ in SimArena.markers().values():
+                        self.assertFalse(line_of_sight(SimArena.grid, SimArena.world([x, y, 0])[:2], m),
+                                         (seed, x, y))
+
+    def test_room_names_do_not_depend_on_the_frame(self):
+        stations = {s: (m, n) for s, (_, m, n) in SimArena.markers().items()}
+        for angle in np.linspace(-math.pi, math.pi, 13):
+            c, s = math.cos(angle), math.sin(angle)
+            R = np.array([[c, -s], [s, c]])
+            rotated = {k: (R @ m + np.array([0.7, -1.3]), R @ n) for k, (m, n) in stations.items()}
+            self.assertEqual(rooms_left_to_right(rotated), ["B1", "B2", "B3"], angle)
 
 
 def simulated_detection(grid, pose, marker, facing, *, hfov=math.pi / 3,
@@ -209,6 +248,16 @@ class SearchTests(unittest.TestCase):
             for mid, pose in confirmed.items():
                 station, m, n = {i: (s, mm, nn) for s, (i, mm, nn) in SimArena.markers().items()}[mid]
                 self.assertTrue(simulated_detection(SimArena.grid, pose, m, n), station)
+
+    def test_search_from_hidden_spawns(self):
+        """make sim START=hidden: every sign is out of sight at the start, still all 3 confirmed."""
+        for seed in range(8):
+            start_arena = spawn.resolve_start("hidden", seed, SimArena.geometry, SimArena.task)[0]
+            confirmed, stops, travelled = self.run_search(SimArena.world(start_arena))
+            explore = sum(1 for s in stops if s[0] != "confirm")
+            print(f"\nhidden seed {seed} start {np.round(start_arena, 2)}: {explore} explore + "
+                  f"{len(stops) - explore} confirm stops, {travelled:.1f} m\n  {stops}")
+            self.assertEqual(len(confirmed), 3, (seed, start_arena))
 
     def test_room_looks_stay_outside_the_fruit_rooms(self):
         """A room-look stop never stands inside a fruit room (behind its door line)."""

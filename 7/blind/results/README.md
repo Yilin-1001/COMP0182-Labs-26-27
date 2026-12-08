@@ -6,8 +6,9 @@ time at which it was written.
 
 ## Conventions
 
-- **Frame**: the SLAM map frame `map`. The origin is the start point A, +x points
-  towards the rooms and +y to the left.
+- **Frame**: the SLAM map frame `map`. The origin is the spawn point (A unless `make sim`
+  was given another `START`); +x points along the start heading (towards the rooms from A)
+  and +y to the left.
 - **Poses**: `[x, y, yaw]` in metres and radians. yaw = 0 faces +x; counter-clockwise
   is positive.
 - **Timestamps**: `*_stamps_ns` are ROS times in nanoseconds (simulation time in SIM).
@@ -61,7 +62,7 @@ Notes:
 | `sign_xy` | Sign position on the map |
 | `door_from_sign_m` | Distance from the sign to the door line, i.e. how far along the sign's facing direction the room ends. `null` means no door line was found and a fallback distance was used |
 | `facing_source` | Source of the sign's facing direction: `wall` = wall normal from the map (used when it agrees with the camera, more accurate); `pnp` = the camera's estimate |
-| `room` | Room name: `room_1..3`, numbered left to right as seen from the start |
+| `room` | Room name: `room_1..3`, numbered left to right as seen when facing the signs (independent of the start pose) |
 
 ## `park`: the park phase
 
@@ -80,6 +81,7 @@ Notes:
 | Field | Meaning |
 |---|---|
 | `start_pose` | Start pose (the map origin) |
+| `sim_spawn` | SIM only: where `make sim` spawned the robot (`mode`, `seed`, `pose_arena`, `pose_world`); see `START` in the lab README |
 | `target_fruit` | Target fruit, from `config/sim_mission.yaml` in SIM or `config/real_mission.yaml` in REAL |
 | `explore_s` | Duration of the explore phase |
 | `total_s` | Duration of the whole run; `total_s - explore_s` is the park phase |

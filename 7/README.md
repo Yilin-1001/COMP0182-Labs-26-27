@@ -249,6 +249,17 @@ In today's lab the signs are in the same rooms in SIM and REAL (B1 banana, B2 ap
 
 Test this while you work: on a copy of the lab, swap the marker `id` values under `markers.placements` in `config/static/sim_task.yaml`, change `target_fruit` in `config/sim_mission.yaml`, run `make build` and restart SIM. Check that your mission still reads all three signs and chooses the right room.
 
+The start can move too. From A the robot looks straight into Room 2, so its sign is read at once. To test other starts, pass `START` to `make sim`:
+
+| `START` | Spawn |
+|---|---|
+| `A` (default) | the start in `config/static/sim_task.yaml` |
+| `random` | any free pose outside the sign rooms, any heading |
+| `hidden` | like `random`, but no sign is in line of sight even after a full spin |
+| `x,y,yaw` | an explicit pose in the arena frame of `maps/search.svg`, e.g. `1.0,1.0,0.0` |
+
+`make sim START=hidden` prints the pose and its seed; repeat it with `make sim START=hidden SEED=<seed>`. Preview poses without ROS: `python3 scripts/spawn.py hidden --count 10`. The SIM launch records the spawn in `.sim_spawn.json`; `make localise` seeds AMCL there, and `make blind` copies it into its result file as `sim_spawn`.
+
 ## SIM Task 3 — Blind search (optional)
 
 **Goal:** Find the target without being given a finished map or the sign locations.
