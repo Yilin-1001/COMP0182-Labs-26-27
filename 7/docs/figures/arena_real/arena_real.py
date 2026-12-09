@@ -39,15 +39,11 @@ shade = (image == 0) * 0.16
 ax.imshow(shade, cmap="Greys", vmin=0, vmax=1, origin="upper", interpolation="nearest",
           extent=(ox, ox + w * res, oy, oy + h * res), zorder=0)
 
-# walls as built in Gazebo
+# walls as built in Gazebo: one box per 0.50 x 0.17 m brick, joints in white
 for wall in geometry["walls"]:
     x0, y0, x1, y1 = wall["bounds_m"]
     colour = L_RETURN if wall["name"] == "left_front_return" else WALL
-    ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, facecolor=colour, edgecolor="none", zorder=2))
-
-# mirror line
-ax.plot([CX, CX], [-0.12, H + 0.12], ls=(0, (4, 4)), lw=0.9, color=MUTED, zorder=1)
-ax.text(CX, H + 0.16, f"mirror line x = {CX:.2f}", ha="center", va="bottom", fontsize=8, color=MUTED)
+    ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, facecolor=colour, edgecolor="white", lw=0.7, zorder=2))
 
 
 def label(x, y, text, size=10, weight="bold", colour=INK):
@@ -60,7 +56,7 @@ label(0.67, 0.42, "front-left", 9, "normal"); label(CX, 0.42, "front-\nmiddle", 
 label(2.51, 0.42, "front-right", 9, "normal")
 label(CX, 1.22, "corridor", 9, "normal", MUTED)
 label(0.335, 1.33, "left\nbay\n0.33 m", 7.5, "normal", MUTED)
-ax.annotate("near-left L return\n(one-sided, as in the photo)", xy=(0.5, 1.15), xytext=(-0.5, 1.15),
+ax.annotate("near-left L return\n(one-sided, as laid)", xy=(0.5, 1.15), xytext=(-0.5, 1.15),
             fontsize=7.5, color=L_RETURN, ha="center", va="center",
             arrowprops=dict(arrowstyle="-", color=L_RETURN, lw=0.8), zorder=5)
 
@@ -73,16 +69,26 @@ def gap(x0, x1, y, text, above=True):
             va="bottom" if above else "top", fontsize=7.5, color="#0b6bcb", zorder=6)
 
 
-# rear doorways at the dividers' ends (y 2.00), front-room openings (y ~0.95)
+# rear doorways at the dividers' ends (y 2.00), front-room openings at the front dividers' ends (y 1.00)
 gap(0.67, 1.17, 1.94, "0.50 m", above=False)
 gap(1.34, 1.84, 1.94, "0.50 m", above=False)
 gap(2.01, 2.51, 1.94, "0.50 m", above=False)
 gap(0.67, 1.17, 0.95, "0.50 m")
 gap(2.01, 2.51, 0.95, "0.50 m")
 gap(1.34, 1.84, 0.80, "0.50 m")
-ax.annotate("", xy=(0.585, 1.40), xytext=(0.585, 1.88),
-            arrowprops=dict(arrowstyle="<->", color="#0b6bcb", lw=1.0, shrinkA=0, shrinkB=0), zorder=6)
-ax.text(0.62, 1.64, "0.48 m", fontsize=7.5, color="#0b6bcb", va="center", zorder=6)
+walls = {wall["name"]: wall["bounds_m"] for wall in geometry["walls"]}
+
+
+def rise(x, y0, y1, left=False):
+    """A vertical clear height between two bricks."""
+    ax.annotate("", xy=(x, y0), xytext=(x, y1),
+                arrowprops=dict(arrowstyle="<->", color="#0b6bcb", lw=1.0, shrinkA=0, shrinkB=0), zorder=6)
+    ax.text(x + (-0.035 if left else 0.035), (y0 + y1) / 2, f"{y1 - y0:.2f} m", fontsize=7.5, color="#0b6bcb",
+            va="center", ha="right" if left else "left", zorder=6)
+
+
+rise(0.585, walls["left_front_return"][3], walls["left_rear_protrusion"][1])
+rise(2.76, walls["right_front_protrusion"][3], walls["right_rear_protrusion"][1], left=True)
 
 # signs: id and fruit, facing into the room
 key = task["marker_id_to_fruit"]
@@ -121,10 +127,10 @@ for side in ax.spines.values():
     side.set_visible(False)
 ax.grid(True, lw=0.4, color="#d0d7de", zorder=-1)
 ax.set_xlabel("x right, y towards the rear rooms (m); arena = map = world frame", fontsize=8, color=MUTED)
-ax.set_title(f"Real-size SIM arena (ARENA=real): {W:.2f} × {H:.2f} m, walls {0.17:.2f} m thick, "
+ax.set_title(f"Real-size SIM arena (ARENA=real): {W:.2f} × {H:.2f} m, {len(geometry['walls'])} bricks 0.50 × 0.17 m, "
              f"{geometry['wall_height_m']:.2f} m high", fontsize=10, color=INK, loc="left")
 fig.text(0.125, 0.035, "Dark grey: Gazebo walls. Faint grey cells: maps/arena_real.pgm (5 cm, grid centred on "
-         "x = 1.59). Blue: clear widths. Wall positions inferred from photos, about ±0.1 m.",
+         "x = 1.59). Blue: clear widths. Bricks as in the arena's brick layout drawing.",
          fontsize=7, color=MUTED)
 fig.savefig(OUT, bbox_inches="tight")
 print(f"wrote {OUT.relative_to(LAB)}")

@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <sdf version="1.6">
-  <!-- Generated from Lab 7 config/static/arena_real.json by scripts/build_arena.py; REAL SCALE FROM PHOTOS: outer size and brick length measured; wall positions inferred from brick counts and photo rectification, about +/-0.1 m -->
+  <!-- Generated from Lab 7 config/static/arena_real.json by scripts/build_arena.py; REAL SCALE: one box per 0.50 x 0.17 m brick, laid as in the brick layout drawing -->
   <world name="lab">
     <physics name="default_physics" type="ode">
       <max_step_size>0.001</max_step_size>
@@ -49,19 +49,313 @@
     <model name="map_walls">
       <static>true</static>
       <pose>0 0 0 0 0 0</pose>
-      <link name="perimeter_front">
+      <link name="perimeter_left_1">
+        <pose>0.085 0.25 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_left_2">
+        <pose>0.085 0.75 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_left_3">
+        <pose>0.085 1.25 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_left_4">
+        <pose>0.085 1.75 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_left_5">
+        <pose>0.085 2.25 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_left_6">
+        <pose>0.085 2.75 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_right_1">
+        <pose>3.095 0.25 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_right_2">
+        <pose>3.095 0.75 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_right_3">
+        <pose>3.095 1.25 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_right_4">
+        <pose>3.095 1.75 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_right_5">
+        <pose>3.095 2.25 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_right_6">
+        <pose>3.095 2.75 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_front_1">
+        <pose>0.42 0.085 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_front_2">
+        <pose>0.92 0.085 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_front_3">
         <pose>1.59 0.085 0.15 0 0 0</pose>
         <collision name="collision">
           <geometry>
             <box>
-              <size>3.18 0.17 0.3</size>
+              <size>0.5 0.17 0.3</size>
             </box>
           </geometry>
         </collision>
         <visual name="visual">
           <geometry>
             <box>
-              <size>3.18 0.17 0.3</size>
+              <size>0.5 0.17 0.3</size>
             </box>
           </geometry>
           <material>
@@ -70,19 +364,103 @@
           </material>
         </visual>
       </link>
-      <link name="perimeter_rear">
+      <link name="perimeter_front_4">
+        <pose>2.26 0.085 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_front_5">
+        <pose>2.76 0.085 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_rear_1">
+        <pose>0.42 2.915 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_rear_2">
+        <pose>0.92 2.915 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="perimeter_rear_3">
         <pose>1.59 2.915 0.15 0 0 0</pose>
         <collision name="collision">
           <geometry>
             <box>
-              <size>3.18 0.17 0.3</size>
+              <size>0.5 0.17 0.3</size>
             </box>
           </geometry>
         </collision>
         <visual name="visual">
           <geometry>
             <box>
-              <size>3.18 0.17 0.3</size>
+              <size>0.5 0.17 0.3</size>
             </box>
           </geometry>
           <material>
@@ -91,134 +469,8 @@
           </material>
         </visual>
       </link>
-      <link name="perimeter_left">
-        <pose>0.085 1.5 0.15 0 0 0</pose>
-        <collision name="collision">
-          <geometry>
-            <box>
-              <size>0.17 2.66 0.3</size>
-            </box>
-          </geometry>
-        </collision>
-        <visual name="visual">
-          <geometry>
-            <box>
-              <size>0.17 2.66 0.3</size>
-            </box>
-          </geometry>
-          <material>
-            <ambient>0.32 0.34 0.34 1</ambient>
-            <diffuse>0.32 0.34 0.34 1</diffuse>
-          </material>
-        </visual>
-      </link>
-      <link name="perimeter_right">
-        <pose>3.095 1.5 0.15 0 0 0</pose>
-        <collision name="collision">
-          <geometry>
-            <box>
-              <size>0.17 2.66 0.3</size>
-            </box>
-          </geometry>
-        </collision>
-        <visual name="visual">
-          <geometry>
-            <box>
-              <size>0.17 2.66 0.3</size>
-            </box>
-          </geometry>
-          <material>
-            <ambient>0.32 0.34 0.34 1</ambient>
-            <diffuse>0.32 0.34 0.34 1</diffuse>
-          </material>
-        </visual>
-      </link>
-      <link name="front_divider_left">
-        <pose>1.255 0.585 0.15 0 0 0</pose>
-        <collision name="collision">
-          <geometry>
-            <box>
-              <size>0.17 0.83 0.3</size>
-            </box>
-          </geometry>
-        </collision>
-        <visual name="visual">
-          <geometry>
-            <box>
-              <size>0.17 0.83 0.3</size>
-            </box>
-          </geometry>
-          <material>
-            <ambient>0.32 0.34 0.34 1</ambient>
-            <diffuse>0.32 0.34 0.34 1</diffuse>
-          </material>
-        </visual>
-      </link>
-      <link name="front_divider_right">
-        <pose>1.925 0.585 0.15 0 0 0</pose>
-        <collision name="collision">
-          <geometry>
-            <box>
-              <size>0.17 0.83 0.3</size>
-            </box>
-          </geometry>
-        </collision>
-        <visual name="visual">
-          <geometry>
-            <box>
-              <size>0.17 0.83 0.3</size>
-            </box>
-          </geometry>
-          <material>
-            <ambient>0.32 0.34 0.34 1</ambient>
-            <diffuse>0.32 0.34 0.34 1</diffuse>
-          </material>
-        </visual>
-      </link>
-      <link name="rear_divider_left">
-        <pose>1.255 2.415 0.15 0 0 0</pose>
-        <collision name="collision">
-          <geometry>
-            <box>
-              <size>0.17 0.83 0.3</size>
-            </box>
-          </geometry>
-        </collision>
-        <visual name="visual">
-          <geometry>
-            <box>
-              <size>0.17 0.83 0.3</size>
-            </box>
-          </geometry>
-          <material>
-            <ambient>0.32 0.34 0.34 1</ambient>
-            <diffuse>0.32 0.34 0.34 1</diffuse>
-          </material>
-        </visual>
-      </link>
-      <link name="rear_divider_right">
-        <pose>1.925 2.415 0.15 0 0 0</pose>
-        <collision name="collision">
-          <geometry>
-            <box>
-              <size>0.17 0.83 0.3</size>
-            </box>
-          </geometry>
-        </collision>
-        <visual name="visual">
-          <geometry>
-            <box>
-              <size>0.17 0.83 0.3</size>
-            </box>
-          </geometry>
-          <material>
-            <ambient>0.32 0.34 0.34 1</ambient>
-            <diffuse>0.32 0.34 0.34 1</diffuse>
-          </material>
-        </visual>
-      </link>
-      <link name="left_front_protrusion">
-        <pose>0.42 0.815 0.15 0 0 0</pose>
+      <link name="perimeter_rear_4">
+        <pose>2.26 2.915 0.15 0 0 0</pose>
         <collision name="collision">
           <geometry>
             <box>
@@ -238,8 +490,176 @@
           </material>
         </visual>
       </link>
-      <link name="left_front_return">
-        <pose>0.585 1.15 0.15 0 0 0</pose>
+      <link name="perimeter_rear_5">
+        <pose>2.76 2.915 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="front_divider_left_1">
+        <pose>1.255 0.25 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="front_divider_left_2">
+        <pose>1.255 0.75 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="rear_divider_left_1">
+        <pose>1.255 2.75 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="rear_divider_left_2">
+        <pose>1.255 2.25 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="front_divider_right_1">
+        <pose>1.925 0.25 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="front_divider_right_2">
+        <pose>1.925 0.75 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="rear_divider_right_1">
+        <pose>1.925 2.75 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="rear_divider_right_2">
+        <pose>1.925 2.25 0.15 0 0 0</pose>
         <collision name="collision">
           <geometry>
             <box>
@@ -260,28 +680,7 @@
         </visual>
       </link>
       <link name="left_rear_protrusion">
-        <pose>0.42 1.965 0.15 0 0 0</pose>
-        <collision name="collision">
-          <geometry>
-            <box>
-              <size>0.5 0.17 0.3</size>
-            </box>
-          </geometry>
-        </collision>
-        <visual name="visual">
-          <geometry>
-            <box>
-              <size>0.5 0.17 0.3</size>
-            </box>
-          </geometry>
-          <material>
-            <ambient>0.32 0.34 0.34 1</ambient>
-            <diffuse>0.32 0.34 0.34 1</diffuse>
-          </material>
-        </visual>
-      </link>
-      <link name="right_front_protrusion">
-        <pose>2.76 0.815 0.15 0 0 0</pose>
+        <pose>0.42 2 0.15 0 0 0</pose>
         <collision name="collision">
           <geometry>
             <box>
@@ -302,7 +701,7 @@
         </visual>
       </link>
       <link name="right_rear_protrusion">
-        <pose>2.76 1.965 0.15 0 0 0</pose>
+        <pose>2.76 2 0.15 0 0 0</pose>
         <collision name="collision">
           <geometry>
             <box>
@@ -314,6 +713,69 @@
           <geometry>
             <box>
               <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="right_front_protrusion">
+        <pose>2.76 1 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="left_front_protrusion">
+        <pose>0.42 0.785 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.5 0.17 0.3</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.32 0.34 0.34 1</ambient>
+            <diffuse>0.32 0.34 0.34 1</diffuse>
+          </material>
+        </visual>
+      </link>
+      <link name="left_front_return">
+        <pose>0.585 1.12 0.15 0 0 0</pose>
+        <collision name="collision">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <box>
+              <size>0.17 0.5 0.3</size>
             </box>
           </geometry>
           <material>

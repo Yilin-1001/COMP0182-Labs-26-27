@@ -179,24 +179,44 @@ class RealArenaTests(unittest.TestCase):
 
     def test_measured_size_and_frame(self):
         self.assertEqual(self.geometry["arena_size_m"], [3.18, 3.0])
-        self.assertEqual(len(self.boxes), 13)
+        self.assertEqual(len(self.boxes), 35)  # one box per brick
         self.assertEqual(arena_pose_to_world(self.geometry, (1.0, 2.0, 0.5)), (1.0, 2.0, 0.5))
         self.assertEqual(self.meta["origin"], [-0.31, -0.3, 0])  # grid centred on x = 1.59
 
-    def test_left_and_right_mirror_each_other(self):
-        """Every wall but the near-left L return has a mirror twin about x = 1.59; so does the map."""
-        w = self.geometry["arena_size_m"][0]
-        bounds = {wall["name"]: [round(v, 6) for v in wall["bounds_m"]] for wall in self.geometry["walls"]}
-        for name, (x0, y0, x1, y1) in bounds.items():
-            if name == "left_front_return":
-                continue
-            self.assertIn([round(w - x1, 6), y0, round(w - x0, 6), y1], bounds.values(), name)
-        image = self.pixels.reshape(self.meta["height"], self.meta["width"])
-        res, oy = self.meta["resolution"], self.meta["origin"][1]
-        for row in range(self.meta["height"]):
-            y = oy + (self.meta["height"] - row - 0.5) * res
-            if not 0.85 <= y <= 1.45:  # the L return
-                self.assertTrue((image[row] == image[row, ::-1]).all(), f"row at y={y:.3f}")
+    def test_walls_are_the_bricks_of_the_layout_drawing(self):
+        """35 bricks of 0.50 x 0.17 m, none overlapping, each its own box in the world."""
+        walls = {wall["name"]: wall["bounds_m"] for wall in self.geometry["walls"]}
+        self.assertEqual(len(walls), 35)
+        for name, (x0, y0, x1, y1) in walls.items():
+            self.assertEqual(sorted([round(x1 - x0, 6), round(y1 - y0, 6)]), [0.17, 0.5], name)
+        boxes = list(walls.items())
+        for i, (a, (ax0, ay0, ax1, ay1)) in enumerate(boxes):
+            for b, (bx0, by0, bx1, by1) in boxes[i + 1:]:
+                overlap = min(ax1, bx1) - max(ax0, bx0), min(ay1, by1) - max(ay0, by0)
+                self.assertFalse(overlap[0] > 1e-9 and overlap[1] > 1e-9, (a, b))
+
+    def test_doorways_and_protrusions_match_the_drawing(self):
+        """Every doorway is one brick (0.50 m) wide; at the front, left and right are not mirror images."""
+        walls = {wall["name"]: wall["bounds_m"] for wall in self.geometry["walls"]}
+        x0 = {name: b[0] for name, b in walls.items()}
+        x1 = {name: b[2] for name, b in walls.items()}
+        middle_y = lambda name: round((walls[name][1] + walls[name][3]) / 2, 6)
+        doors = {
+            "rear left": x0["rear_divider_left_2"] - x1["left_rear_protrusion"],
+            "rear middle": x0["rear_divider_right_2"] - x1["rear_divider_left_2"],
+            "rear right": x0["right_rear_protrusion"] - x1["rear_divider_right_2"],
+            "front left": x0["front_divider_left_2"] - x1["left_front_return"],
+            "front middle": x0["front_divider_right_2"] - x1["front_divider_left_2"],
+            "front right": x0["right_front_protrusion"] - x1["front_divider_right_2"],
+        }
+        for door, width in doors.items():
+            self.assertAlmostEqual(width, 0.5, msg=door)
+        self.assertEqual(middle_y("left_rear_protrusion"), walls["rear_divider_left_2"][1])
+        self.assertEqual(middle_y("right_rear_protrusion"), walls["rear_divider_right_2"][1])
+        self.assertEqual(middle_y("right_front_protrusion"), walls["front_divider_right_2"][3])
+        # the L return stands on the lower left protrusion, flush with its end
+        self.assertEqual(walls["left_front_return"][1], walls["left_front_protrusion"][3])
+        self.assertEqual(x1["left_front_return"], x1["left_front_protrusion"])
 
     def test_perimeter_is_closed_and_rooms_connect(self):
         self.assertFalse(reaches_edge(self.meta, self.reachable))

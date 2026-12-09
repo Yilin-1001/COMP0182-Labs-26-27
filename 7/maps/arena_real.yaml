@@ -1,4 +1,4 @@
-# generated from config/static/arena_real.json by scripts/build_arena.py. REAL SCALE FROM PHOTOS
+# generated from config/static/arena_real.json by scripts/build_arena.py. REAL SCALE, brick layout
 image: arena_real.pgm
 mode: trinary
 resolution: 0.05

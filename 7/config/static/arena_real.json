@@ -2,32 +2,44 @@
   "schema_version": 1,
   "description": "Real-size simulation arena: the lab's physical arena at its measured size, for SIM tuning that carries over to the real robot.",
   "provenance": {
-    "geometry_source": "Arena photographs; outer size and brick length measured with a tape.",
-    "layout_reference": "Same layout as config/static/arena.json (practice), which is this arena with XY doubled and thicker walls.",
-    "scale_status": "REAL SCALE FROM PHOTOS: outer size and brick length measured; wall positions inferred from brick counts and photo rectification, about +/-0.1 m.",
+    "geometry_source": "Brick layout drawing of the real arena (35 bricks of 0.50 x 0.17 m), scaled by the measured outer size 3.18 x 3.00 m (5 long + 4 short sides across, 6 long sides deep).",
+    "layout_reference": "User-supplied brick layout drawing, 9 December 2026; earlier geometry from arena photographs.",
+    "scale_status": "REAL SCALE: outer size measured; brick 0.50 x 0.17 m follows from it and the brick layout. Protrusion heights read off the drawing, about +/-0.03 m.",
     "reconstruction_notes": [
-      "Outer size 3.18 m x 3.00 m to the outside of the perimeter; walls are one brick thick (0.17 m) and 0.30 m high.",
-      "Interior wall ends are rounded to 0.01 m; re-measure them on the real arena and rebuild with make arena ARENA=real.",
+      "One wall entry per brick, as laid in the real arena; the Gazebo world has one box per brick.",
+      "Rear protrusions are centred on the rear dividers' ends (y 2.00), the right front one on the front divider's end (y 1.00).",
+      "The left front protrusion sits lower (y 0.70-0.87) with the upright L return brick on it, flush with its end (to y 1.37).",
+      "Every doorway is 0.50 m (one brick); left and right are not mirror images at the front.",
       "The arena frame is the world frame (no rotation or offset), so map, world and arena coordinates are the same.",
-      "Left and right are mirror images about x = 1.59 m except the near-left L return (as in the practice arena): the right protrusions mirror the left ones, so every doorway is 0.50 m wide.",
       "No official coursework start, B1/B2/B3 entrance or fruit assignment is encoded."
     ]
   },
   "generated_notes": {
-    "world": "Generated from Lab 7 config/static/arena_real.json by scripts/build_arena.py; REAL SCALE FROM PHOTOS: outer size and brick length measured; wall positions inferred from brick counts and photo rectification, about +/-0.1 m",
-    "map_yaml": "generated from config/static/arena_real.json by scripts/build_arena.py. REAL SCALE FROM PHOTOS",
-    "pgm": "Generated from config/static/arena_real.json; REAL SCALE FROM PHOTOS."
+    "world": "Generated from Lab 7 config/static/arena_real.json by scripts/build_arena.py; REAL SCALE: one box per 0.50 x 0.17 m brick, laid as in the brick layout drawing",
+    "map_yaml": "generated from config/static/arena_real.json by scripts/build_arena.py. REAL SCALE, brick layout",
+    "pgm": "Generated from config/static/arena_real.json; REAL SCALE, brick layout."
   },
-  "arena_size_m": [3.18, 3.0],
+  "arena_size_m": [
+    3.18,
+    3.0
+  ],
   "wall_height_m": 0.3,
   "overview_camera_height_m": 4.5,
   "spawn_clearance_m": 0.3,
   "world_from_arena": {
-    "translation_m": [0.0, 0.0, 0.0],
+    "translation_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
     "yaw_rad": 0.0,
     "convention": "world_xy = R(yaw_rad) * arena_xy + translation_m.xy; world_yaw = arena_yaw + yaw_rad"
   },
-  "spawn_pose_arena": [1.59, 1.5, 0.0],
+  "spawn_pose_arena": [
+    1.59,
+    1.5,
+    0.0
+  ],
   "map": {
     "resolution_m": 0.05,
     "padding_m": 0.3,
@@ -40,18 +52,40 @@
     "raster_policy": "A cell is occupied if its closed square intersects any wall collision footprint. Exterior cells are unknown."
   },
   "walls": [
-    {"name": "perimeter_front", "bounds_m": [0.0, 0.0, 3.18, 0.17]},
-    {"name": "perimeter_rear", "bounds_m": [0.0, 2.83, 3.18, 3.0]},
-    {"name": "perimeter_left", "bounds_m": [0.0, 0.17, 0.17, 2.83]},
-    {"name": "perimeter_right", "bounds_m": [3.01, 0.17, 3.18, 2.83]},
-    {"name": "front_divider_left", "bounds_m": [1.17, 0.17, 1.34, 1.0]},
-    {"name": "front_divider_right", "bounds_m": [1.84, 0.17, 2.01, 1.0]},
-    {"name": "rear_divider_left", "bounds_m": [1.17, 2.0, 1.34, 2.83]},
-    {"name": "rear_divider_right", "bounds_m": [1.84, 2.0, 2.01, 2.83]},
-    {"name": "left_front_protrusion", "bounds_m": [0.17, 0.73, 0.67, 0.9]},
-    {"name": "left_front_return", "bounds_m": [0.5, 0.9, 0.67, 1.4]},
-    {"name": "left_rear_protrusion", "bounds_m": [0.17, 1.88, 0.67, 2.05]},
-    {"name": "right_front_protrusion", "bounds_m": [2.51, 0.73, 3.01, 0.9]},
-    {"name": "right_rear_protrusion", "bounds_m": [2.51, 1.88, 3.01, 2.05]}
+    {"name": "perimeter_left_1", "bounds_m": [0, 0.0, 0.17, 0.5]},
+    {"name": "perimeter_left_2", "bounds_m": [0, 0.5, 0.17, 1.0]},
+    {"name": "perimeter_left_3", "bounds_m": [0, 1.0, 0.17, 1.5]},
+    {"name": "perimeter_left_4", "bounds_m": [0, 1.5, 0.17, 2.0]},
+    {"name": "perimeter_left_5", "bounds_m": [0, 2.0, 0.17, 2.5]},
+    {"name": "perimeter_left_6", "bounds_m": [0, 2.5, 0.17, 3.0]},
+    {"name": "perimeter_right_1", "bounds_m": [3.01, 0.0, 3.18, 0.5]},
+    {"name": "perimeter_right_2", "bounds_m": [3.01, 0.5, 3.18, 1.0]},
+    {"name": "perimeter_right_3", "bounds_m": [3.01, 1.0, 3.18, 1.5]},
+    {"name": "perimeter_right_4", "bounds_m": [3.01, 1.5, 3.18, 2.0]},
+    {"name": "perimeter_right_5", "bounds_m": [3.01, 2.0, 3.18, 2.5]},
+    {"name": "perimeter_right_6", "bounds_m": [3.01, 2.5, 3.18, 3.0]},
+    {"name": "perimeter_front_1", "bounds_m": [0.17, 0, 0.67, 0.17]},
+    {"name": "perimeter_front_2", "bounds_m": [0.67, 0, 1.17, 0.17]},
+    {"name": "perimeter_front_3", "bounds_m": [1.34, 0, 1.84, 0.17]},
+    {"name": "perimeter_front_4", "bounds_m": [2.01, 0, 2.51, 0.17]},
+    {"name": "perimeter_front_5", "bounds_m": [2.51, 0, 3.01, 0.17]},
+    {"name": "perimeter_rear_1", "bounds_m": [0.17, 2.83, 0.67, 3.0]},
+    {"name": "perimeter_rear_2", "bounds_m": [0.67, 2.83, 1.17, 3.0]},
+    {"name": "perimeter_rear_3", "bounds_m": [1.34, 2.83, 1.84, 3.0]},
+    {"name": "perimeter_rear_4", "bounds_m": [2.01, 2.83, 2.51, 3.0]},
+    {"name": "perimeter_rear_5", "bounds_m": [2.51, 2.83, 3.01, 3.0]},
+    {"name": "front_divider_left_1", "bounds_m": [1.17, 0, 1.34, 0.5]},
+    {"name": "front_divider_left_2", "bounds_m": [1.17, 0.5, 1.34, 1.0]},
+    {"name": "rear_divider_left_1", "bounds_m": [1.17, 2.5, 1.34, 3.0]},
+    {"name": "rear_divider_left_2", "bounds_m": [1.17, 2.0, 1.34, 2.5]},
+    {"name": "front_divider_right_1", "bounds_m": [1.84, 0, 2.01, 0.5]},
+    {"name": "front_divider_right_2", "bounds_m": [1.84, 0.5, 2.01, 1.0]},
+    {"name": "rear_divider_right_1", "bounds_m": [1.84, 2.5, 2.01, 3.0]},
+    {"name": "rear_divider_right_2", "bounds_m": [1.84, 2.0, 2.01, 2.5]},
+    {"name": "left_rear_protrusion", "bounds_m": [0.17, 1.915, 0.67, 2.085]},
+    {"name": "right_rear_protrusion", "bounds_m": [2.51, 1.915, 3.01, 2.085]},
+    {"name": "right_front_protrusion", "bounds_m": [2.51, 0.915, 3.01, 1.085]},
+    {"name": "left_front_protrusion", "bounds_m": [0.17, 0.7, 0.67, 0.87]},
+    {"name": "left_front_return", "bounds_m": [0.5, 0.87, 0.67, 1.37]}
   ]
 }
