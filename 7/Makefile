@@ -15,7 +15,7 @@ export USE_SIM_TIME ?= true
 export ROS_LOCALHOST_ONLY ?= 1
 ## Open the simulator GUI
 export GUI ?= true
-## SIM arena: practice (twice the lab arena's size) or real (its measured size)
+## practice (twice the lab arena) or real (measured size, real-size Nav2 + blind settings; set it on the robot too)
 export ARENA ?= practice
 ## Map YAML to load (default: the ARENA's map)
 export MAP ?= $(if $(filter real,$(ARENA)),maps/arena_real.yaml,maps/arena.yaml)
@@ -27,7 +27,7 @@ export CAMERA_TOPIC ?=
 export START ?= A
 ## Seed for START=random or hidden (empty: a new one each launch)
 export SEED ?=
-## Blind-search settings file (empty: blind/config.yaml)
+## Blind-search settings file (empty: blind/config.yaml, or blind/config_real.yaml for ARENA=real)
 export BLIND_CONFIG ?=
 
 # make settings
@@ -108,8 +108,8 @@ localise: ## Start the supplied map and AMCL
 mapping: ## Start RTAB-Map with AMCL stopped
 	@$(ROS_BASE) exec ros2 launch ./launch/rtab.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME"
 
-nav: ## Start Nav2 with the custom planner bridge
-	@$(ROS_OVERLAY) exec ros2 launch ./launch/nav.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME"
+nav: ## Start Nav2 with the custom planner bridge (ARENA=real: config/nav_tuning_real.yaml)
+	@$(ROS_OVERLAY) exec ros2 launch ./launch/nav.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME" "arena:=$$ARENA"
 
 rviz: ## Open the map and navigation view
 	@$(ROS_BASE) exec ros2 launch ./launch/rviz.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME" "fixed_frame:=map"

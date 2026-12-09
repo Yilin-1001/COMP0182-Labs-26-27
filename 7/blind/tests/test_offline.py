@@ -1,10 +1,13 @@
 """Offline checks for the blind-search geometry on the shipped SIM map (no ROS).
 
 Run from the lab folder:  python3 blind/tests/test_offline.py
+ARENA=real picks the real-size map with blind/config_real.yaml and config/nav_tuning_real.yaml;
+BLIND_CONFIG=FILE tests another settings file.
 """
 
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import time
@@ -15,11 +18,19 @@ import numpy as np
 LAB = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(LAB / "blind"), str(LAB / "scripts")]
 
+from arenas import arena_files, arena_name  # noqa: E402
 from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
 from grid import Grid, inflate, line_of_sight, wall_facing  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
+import settings  # noqa: E402
 import spawn  # noqa: E402
 from sim_assets import arena_pose_to_world, load_task  # noqa: E402
+
+ARENA = arena_name(os.environ.get("ARENA", ""))
+FILES = arena_files(ARENA)
+CONFIG_FILE = settings.config_path(ARENA, os.environ.get("BLIND_CONFIG", ""))
+CFG = settings.load(CONFIG_FILE)
+TUNING = settings.load(settings.nav_tuning_path(ARENA))
 
 
 def wrap(a):
@@ -27,10 +38,37 @@ def wrap(a):
 
 
 class SimArena:
-    grid = Grid.from_map_yaml(LAB / "maps/arena.yaml")
-    costmap = inflate(grid)
-    geometry = json.loads((LAB / "config/static/arena.json").read_text())
-    task = load_task(LAB / "config/static/sim_task.yaml")
+    grid = Grid.from_map_yaml(FILES["map"])
+    costmap = inflate(grid, **settings.costmap_kwargs(TUNING))
+    geometry = json.loads(FILES["geometry"].read_text())
+    task = load_task(FILES["task"])
+    coverage = settings.coverage_settings(CFG)
+    scale = 1.0 if ARENA == "practice" else 0.5   # tolerances shrink with the arena
+
+    @classmethod
+    def profile(cls, grid, m, n):
+        return room_profile(grid, m, n, **settings.profile_kwargs(CFG))
+
+    @classmethod
+    def view(cls, grid, costmap, profile):
+        kwargs = settings.view_kwargs(CFG)
+        if profile.t_door is not None:
+            kwargs.update(settings.door_kwargs(CFG))
+        return view_pose(grid, costmap, profile, **kwargs)
+
+    @classmethod
+    def door(cls, station):
+        """True door line of a station: metres from its sign to the end of the room dividers."""
+        return cls.task["markers"]["placements"][station]["position_arena_m"][1] - spawn.room_line_y(cls.geometry)
+
+    @classmethod
+    def half_width(cls, station):
+        """Lateral distance from a sign to its room's nearer side wall (true geometry)."""
+        x, y, _ = cls.task["markers"]["placements"][station]["position_arena_m"]
+        mid = y - cls.door(station) / 2
+        gaps = [x0 - x if x0 > x else x - x1 for x0, y0, x1, y1 in (w["bounds_m"] for w in cls.geometry["walls"])
+                if y0 <= mid <= y1 and not (x0 <= x <= x1)]
+        return min(gaps)
 
     @classmethod
     def world(cls, pose):
@@ -49,20 +87,21 @@ class SimArena:
 class GeometryTests(unittest.TestCase):
     def test_wall_normal_matches_true_facing(self):
         for station, (_, m, n) in SimArena.markers().items():
-            est = wall_facing(SimArena.grid, *m, toward=m + n)
+            est = wall_facing(SimArena.grid, *m, toward=m + n,
+                              radius=CFG["vision"].get("wall_facing_radius", 0.25))
             self.assertIsNotNone(est, station)
             err = math.degrees(math.acos(np.clip(np.dot(est, n), -1, 1)))
             self.assertLess(err, 5.0, station)
 
     def test_view_and_park_poses_match_the_course_stations(self):
         for station, (_, m, n) in SimArena.markers().items():
-            profile = room_profile(SimArena.grid, m, n)
+            profile = SimArena.profile(SimArena.grid, m, n)
             self.assertIsNotNone(profile.t_door, station)
-            # door line is where the dividers end: 5.58 - 3.90 = 1.68 m from the marker
-            self.assertAlmostEqual(profile.t_door, 1.68, delta=0.12, msg=station)
+            # door line is where the dividers end (practice: 5.58 - 3.90 = 1.68 m from the marker)
+            self.assertAlmostEqual(profile.t_door, SimArena.door(station), delta=0.12, msg=station)
 
-            view = view_pose(SimArena.grid, SimArena.costmap, profile)
-            park, method = park_pose(SimArena.grid, SimArena.costmap, profile, view)
+            view = SimArena.view(SimArena.grid, SimArena.costmap, profile)
+            park, method = park_pose(SimArena.grid, SimArena.costmap, profile, view, **settings.park_kwargs(CFG))
             self.assertIsNotNone(view, station)
             self.assertIsNotNone(park, station)
             self.assertEqual(method, "lidar_map")
@@ -73,14 +112,16 @@ class GeometryTests(unittest.TestCase):
             print(f"\n{station}: t_door={profile.t_door:.2f} ({profile.method})"
                   f"\n  view {np.round(view, 2)} vs course {np.round(ref_view, 2)}"
                   f"\n  park {np.round(park, 2)} vs course {np.round(ref_park, 2)}")
-            self.assertLess(math.hypot(view[0] - ref_view[0], view[1] - ref_view[1]), 0.25)
+            k = SimArena.scale
+            self.assertLess(math.hypot(view[0] - ref_view[0], view[1] - ref_view[1]), 0.25 * k)
             self.assertLess(abs(wrap(view[2] - ref_view[2])), 0.15)
-            self.assertLess(math.hypot(park[0] - ref_park[0], park[1] - ref_park[1]), 0.35)
+            self.assertLess(math.hypot(park[0] - ref_park[0], park[1] - ref_park[1]), 0.35 * k)
             self.assertLess(abs(wrap(park[2] - ref_park[2])), 0.15)
-            # park is inside the room, at least 0.3 m from the view stop
-            self.assertGreaterEqual(math.hypot(park[0] - view[0], park[1] - view[1]), 0.3)
+            # park is inside the room, at least park_min_from_view from the view stop
+            self.assertGreaterEqual(math.hypot(park[0] - view[0], park[1] - view[1]),
+                                    CFG["room"]["park_min_from_view"] - 1e-9)
             t_park = float(np.dot(np.array(park[:2]) - m, n))
-            self.assertLess(t_park, profile.t_door - 0.25)
+            self.assertLess(t_park, profile.t_door - 0.25 * k)
 
 
 class CoverageTests(unittest.TestCase):
@@ -92,7 +133,7 @@ class CoverageTests(unittest.TestCase):
         data[5:56, 5:46] = 0                             # ... around a free area
         data[25:36, 46:51] = 0                           # gap in the right wall, then unknown
         grid = Grid(data, 0.05, 0.0, 0.0)
-        coverage = CameraCoverage(grid.resolution, CoverageSettings())
+        coverage = CameraCoverage(grid.resolution, CoverageSettings())  # a synthetic map: defaults
         cy, cx = np.nonzero(grid.faces)
         for wx, wy in zip(*grid.to_world(cx, cy)):
             coverage.seen.add(coverage._key(wx, wy))
@@ -110,7 +151,8 @@ class SpawnTests(unittest.TestCase):
         for mode in ("random", "hidden"):
             self.assertEqual(spawn.resolve_start(mode, 7, g, t)[0], spawn.resolve_start(mode, 7, g, t)[0])
         self.assertEqual(spawn.resolve_start("A", "", g, t)[0], list(t["start"]["pose_arena"]))
-        self.assertEqual(spawn.resolve_start("1.0,1.0,0.5", "", g, t)[0], [1.0, 1.0, 0.5])
+        x, y = t["start"]["pose_arena"][:2]
+        self.assertEqual(spawn.resolve_start(f"{x},{y},0.5", "", g, t)[0], [x, y, 0.5])
         with self.assertRaises(ValueError):
             spawn.resolve_start("0.1,0.1,0", "", g, t)  # inside the perimeter wall
 
@@ -121,7 +163,7 @@ class SpawnTests(unittest.TestCase):
         for mode in ("random", "hidden"):
             for seed in range(200):
                 x, y, _ = spawn.resolve_start(mode, seed, g, t)[0]
-                self.assertGreaterEqual(spawn.clearance(g, x, y) + 1e-9, spawn.CLEARANCE_M)
+                self.assertGreaterEqual(spawn.clearance(g, x, y) + 1e-9, spawn.spawn_clearance(g))
                 self.assertLess(y, spawn.room_line_y(g))
                 # free on the shipped map, ~0.4 m from the rasterised walls (inscribed: 99 at 0.15 m)
                 self.assertLessEqual(SimArena.costmap.value(*SimArena.world([x, y, 0.0])[:2]), 50, (mode, seed))
@@ -198,11 +240,11 @@ class LiveMap:
         if not self.progressive:
             return SimArena.costmap
         if self._costmap is None:
-            self._costmap = inflate(self.grid)
+            self._costmap = inflate(self.grid, **settings.costmap_kwargs(TUNING))
         return self._costmap
 
 
-def in_fruit_room(xy, marker, facing, door=1.68, half_width=0.6):
+def in_fruit_room(xy, marker, facing, door, half_width):
     """True when xy stands on the floor of the room whose sign is (marker, facing): true SIM geometry."""
     d = np.asarray(xy) - marker
     depth, lateral = float(d @ facing), float(d @ np.array([-facing[1], facing[0]]))
@@ -221,7 +263,7 @@ class SearchTests(unittest.TestCase):
         live = LiveMap(progressive)
         truth = SimArena.grid
         markers = {mid: (station, m, n) for station, (mid, m, n) in SimArena.markers().items()}
-        coverage = CameraCoverage(truth.resolution, CoverageSettings())
+        coverage = CameraCoverage(truth.resolution, SimArena.coverage)
         sighted, confirmed, stops = set(), {}, []
         boxes = {}  # marker id -> RoomBox of a confirmed sign (the live node keeps the same)
         state = {"pose": tuple(start), "travelled": 0.0, "room_looks": [], "explore": []}
@@ -275,8 +317,8 @@ class SearchTests(unittest.TestCase):
             if goal_oriented and pending:
                 mid = min(pending, key=lambda i: np.linalg.norm(markers[i][1] - state["pose"][:2]))
                 _, m, n = markers[mid]
-                profile = room_profile(live.grid, m, n)
-                view = view_pose(live.grid, live.costmap, profile)
+                profile = SimArena.profile(live.grid, m, n)
+                view = SimArena.view(live.grid, live.costmap, profile)
                 stops.append(("confirm", markers[mid][0]))
                 if view is None:
                     failed.add(mid)
@@ -317,7 +359,7 @@ class SearchTests(unittest.TestCase):
             # the earlier design then toured every entrance (Room 1 -> 2 -> 3) to read the signs
             for mid in sorted(markers, key=lambda i: markers[i][0]):
                 _, m, n = markers[mid]
-                view = view_pose(truth, SimArena.costmap, room_profile(truth, m, n))
+                view = SimArena.view(truth, SimArena.costmap, SimArena.profile(truth, m, n))
                 stops.append(("tour", markers[mid][0]))
                 drive(view, interrupt=False)
         self.room_looks = state["room_looks"]
@@ -326,7 +368,10 @@ class SearchTests(unittest.TestCase):
 
     def starts(self):
         a = SimArena.task["start"]["pose_arena"]
-        return [a, [1.0, 1.0, 0.0], [5.4, 1.0, math.pi], [a[0], 1.2, -math.pi / 2], [5.4, 3.2, math.pi]]
+        if ARENA == "practice":
+            return [a, [1.0, 1.0, 0.0], [5.4, 1.0, math.pi], [a[0], 1.2, -math.pi / 2], [5.4, 3.2, math.pi]]
+        # real: the corridor ends, the left bay and the front-middle room
+        return [a, [0.35, 1.2, 0.0], [2.75, 1.5, math.pi], [a[0], 0.6, -math.pi / 2], [0.9, 1.6, 0.0]]
 
     def test_goal_oriented_search_confirms_every_entrance(self):
         for start_arena in self.starts():
@@ -360,7 +405,7 @@ class SearchTests(unittest.TestCase):
         On the growing map the front half of a room counts as corridor for the pocket split,
         so only the measured room box keeps the safety net out of it.
         """
-        rooms = {mid: (m, n) for mid, m, n in SimArena.markers().values()}
+        rooms = {mid: (m, n, SimArena.door(s), SimArena.half_width(s)) for s, (mid, m, n) in SimArena.markers().items()}
         for progressive in (False, True):
             for start_arena in self.all_starts():
                 self.run_search(SimArena.world(start_arena), progressive=progressive)
@@ -381,15 +426,15 @@ class SearchTests(unittest.TestCase):
 
     def test_room_looks_stay_outside_the_fruit_rooms(self):
         """A room-look stop never stands inside a fruit room (behind its door line)."""
-        rooms = list(SimArena.markers().values())
+        rooms = [(mid, m, n, SimArena.door(s), SimArena.half_width(s)) for s, (mid, m, n) in SimArena.markers().items()]
         for start_arena in self.starts():
             self.run_search(SimArena.world(start_arena))
             for xy in self.room_looks:
-                for mid, m, n in rooms:
+                for mid, m, n, door, half in rooms:
                     d = np.asarray(xy) - m
                     depth, lateral = float(d @ n), float(d @ np.array([-n[1], n[0]]))
-                    # door line 1.68 m from the sign; the corridor core reaches ~0.3 m past it
-                    inside = 0.0 < depth < 1.68 - 0.35 and abs(lateral) < 0.6
+                    # practice: door line 1.68 m from the sign; the corridor core reaches ~0.3 m past it
+                    inside = 0.0 < depth < door - 0.35 * SimArena.scale and abs(lateral) < half
                     self.assertFalse(inside, f"room look at {np.round(xy, 2)} is inside room of id {mid}")
 
     def test_goal_oriented_is_shorter_than_full_coverage(self):

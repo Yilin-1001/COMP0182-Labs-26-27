@@ -3,8 +3,9 @@
 store each room's entrance pose, then park inside the target fruit's room.
 
 Needs (SIM): make sim, make mapping, make nav, make decode. Then make blind.
-Options before --ros-args: --arena practice|real picks the SIM sign key (default: $ARENA
-or practice); --config FILE picks the settings (default blind/config.yaml).
+Options before --ros-args: --arena practice|real picks the arena-scale settings and the
+SIM sign key (default: $ARENA or practice); --config FILE overrides the settings file
+(default: blind/config.yaml, or blind/config_real.yaml for ARENA=real).
 
 Phase 1 EXPLORE (goal-oriented)
   * spin once at the start;
@@ -66,9 +67,10 @@ from rclpy.utilities import remove_ros_args  # noqa: E402
 from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
-from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
+from coverage import CameraCoverage, next_room_look  # noqa: E402
 from grid import Grid, wall_facing  # noqa: E402
 from arenas import arena_files, arena_name  # noqa: E402
+import settings  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 from spawn import read_record as read_spawn_record  # noqa: E402
 from vision import MarkerTrack, default_intrinsics, make_detector, observe, quaternion_matrix  # noqa: E402
@@ -114,17 +116,7 @@ class BlindSearch(Node):
         self.marker_side = float(side)
         self.detect = make_detector(task.get("marker_dictionary", "DICT_4X4_50"))
 
-        c = cfg["coverage"]
-        self.coverage = CameraCoverage(0.05, CoverageSettings(
-            hfov_rad=math.radians(cfg["camera"]["hfov_deg"]), fov_fraction=c["fov_fraction"],
-            max_range=c["max_range"], max_incidence_deg=c["max_incidence_deg"],
-            candidate_spacing=c["candidate_spacing"], candidate_max_cost=c["candidate_max_cost"],
-            unknown_weight=c["unknown_weight"], travel_weight=c["travel_weight"],
-            min_gain=c["min_gain"], pocket_opening_radius=c["pocket_opening_radius"],
-            pocket_wall_weight=c["pocket_wall_weight"], room_look_min_gain=c["room_look_min_gain"],
-            room_min_area=c["room_min_area"], room_match_radius=c["room_match_radius"],
-            pocket_min_area=c["pocket_min_area"], blacklist_radius=c["blacklist_radius"],
-            min_range=c["min_range"]))
+        self.coverage = CameraCoverage(0.05, settings.coverage_settings(cfg))
 
         self.lock = threading.RLock()
         self.grid: Grid | None = None
@@ -495,7 +487,8 @@ class BlindSearch(Node):
             raise MissionError(f"No pose estimate for marker {mid}")
         xy, facing_pnp, cam, n = est
         facing = facing_pnp
-        wall = wall_facing(grid, xy[0], xy[1], toward=cam)
+        wall = wall_facing(grid, xy[0], xy[1], toward=cam,
+                           radius=self.cfg["vision"].get("wall_facing_radius", 0.25))
         source = "pnp"
         if wall is not None and np.degrees(np.arccos(np.clip(np.dot(wall, facing_pnp), -1, 1))) < self.cfg["vision"]["wall_facing_agree_deg"]:
             facing, source = wall, "wall"
@@ -559,20 +552,13 @@ class BlindSearch(Node):
         return None
 
     def entrance_plan(self, mid, exclude=(), since_ns=None, marker_xy=None):
-        r = self.cfg["room"]
         grid, costmap, _ = self.snapshot()
         xy, facing, source, n = self.marker_geometry(mid, grid, since_ns)
         if marker_xy is not None:
             xy = np.asarray(marker_xy)
-        profile = room_profile(grid, xy, facing, side_cap=r["side_cap"], sustain=r["door_sustain"],
-                               near_wall_t=r["near_wall_t"], width_jump=r["width_jump"],
-                               back_window=tuple(r["back_window"]))
-        common = dict(max_view_angle_deg=r["max_view_angle_deg"], max_cost=r["view_max_cost"],
-                      fallback_distance=r["fallback_view_distance"], exclude=list(exclude),
-                      min_distance=r["view_min_distance"], max_distance=r["view_max_distance"],
-                      max_lateral=r["view_max_lateral"])
-        view = view_pose(grid, costmap, profile, outside_margin=r["outside_margin"],
-                         min_outside=r["min_outside"], max_outside=r["max_outside"], **common)
+        profile = room_profile(grid, xy, facing, **settings.profile_kwargs(self.cfg))
+        common = settings.view_kwargs(self.cfg, exclude)
+        view = view_pose(grid, costmap, profile, **settings.door_kwargs(self.cfg), **common)
         if view is None and profile.t_door is not None:
             # no safe stop just outside the detected door: any safe stop on the sign axis
             view = view_pose(grid, costmap, replace(profile, t_door=None), **common)
@@ -713,7 +699,6 @@ class BlindSearch(Node):
             f"{e['room']}={e['label']}" for e in sorted(self.entrances.values(), key=lambda e: e["room"])))
 
     def phase_park(self):
-        r = self.cfg["room"]
         matches = [mid for mid, e in self.entrances.items() if e["label"] == self.target_fruit]
         if len(matches) != 1:
             raise MissionError(f"Expected exactly one room with {self.target_fruit}, found {len(matches)}")
@@ -747,10 +732,7 @@ class BlindSearch(Node):
                 self.get_logger().warning(f"PARK: LiDAR {rng:.2f} m and camera {cam_range:.2f} m disagree; "
                                           "keeping the camera position")
         grid, costmap, profile, _, _, _ = self.entrance_plan(mid, since_ns=arrived_ns, marker_xy=fused_xy)
-        park, method = park_pose(grid, costmap, profile, view, back_clearance=r["back_clearance"],
-                                 door_clearance=r["door_clearance"], side_clearance=r["side_clearance"],
-                                 fallback_from_wall=r["fallback_park_from_wall"],
-                                 max_lateral=r["park_max_lateral"], min_from_view=r["park_min_from_view"])
+        park, method = park_pose(grid, costmap, profile, view, **settings.park_kwargs(self.cfg))
         if park is None:
             raise MissionError(f"No safe parking pose inside {room}")
         self.debug_poses["park"] = park
@@ -846,14 +828,14 @@ class BlindSearch(Node):
 def main():
     parser = argparse.ArgumentParser(description="Lab 7 blind search")
     parser.add_argument("--arena", default=os.environ.get("ARENA", ""), help="SIM arena: practice or real")
-    parser.add_argument("--config", default="", help="settings file (default blind/config.yaml)")
+    parser.add_argument("--config", default="",
+                        help="settings file (default: the arena's, blind/config.yaml or blind/config_real.yaml)")
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
-    config_file = Path(args.config).expanduser() if args.config else HERE / "config.yaml"
-    if not config_file.is_absolute():
-        config_file = (Path.cwd() / config_file).resolve()
-    cfg = yaml.safe_load(config_file.read_text())
+    arena = arena_name(args.arena)
+    config_file = settings.config_path(arena, args.config)
+    cfg = settings.load(config_file)
     rclpy.init()
-    node = BlindSearch(cfg, arena_name(args.arena), config_file)
+    node = BlindSearch(cfg, arena, config_file)
     executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(node)
     threading.Thread(target=executor.spin, daemon=True).start()

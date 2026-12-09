@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 from pathlib import Path
 
@@ -23,12 +24,18 @@ def _nodes(context):
         raise ValueError("robot_name must be tb_<NAME> (e.g. tb_ada)")
 
     config = Path(__file__).resolve().parents[1] / "config"
-    tuning = yaml.safe_load((config / "nav_tuning.yaml").read_text())
+    # ARENA=real: the real-size arena's tuning (also for the real robot in that arena)
+    arena = LaunchConfiguration("arena").perform(context).strip().lower() or "practice"
+    if arena not in ("practice", "real"):
+        raise ValueError("arena must be practice or real")
+    tuning_file = config / ("nav_tuning_real.yaml" if arena == "real" else "nav_tuning.yaml")
+    tuning = yaml.safe_load(tuning_file.read_text())
     if not isinstance(tuning, dict) or any(
         type(value) not in (int, float) or not math.isfinite(value) or value <= 0
         for value in tuning.values()
     ):
-        raise ValueError("config/nav_tuning.yaml must contain positive finite numbers")
+        raise ValueError(f"config/{tuning_file.name} must contain positive finite numbers")
+    print(f"[nav.launch] Nav2 tuning: config/{tuning_file.name}", flush=True)
 
     radius = tuning["body_radius_m"] + tuning["body_clearance_m"]
     footprint = json.dumps(
@@ -110,6 +117,10 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "use_sim_time", default_value="true", choices=["true", "false"]
+            ),
+            DeclareLaunchArgument(
+                "arena", default_value=os.environ.get("ARENA", "") or "practice",
+                description="practice uses config/nav_tuning.yaml, real config/nav_tuning_real.yaml",
             ),
             OpaqueFunction(function=_nodes),
         ]

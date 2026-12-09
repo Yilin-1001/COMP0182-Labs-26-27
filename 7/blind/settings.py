@@ -1,0 +1,81 @@
+"""Blind-search settings file -> keyword arguments (ROS-free).
+
+blind_search.py and the offline tests both build their settings here, so offline tuning
+exercises the same values as `make blind`.
+"""
+
+import math
+from pathlib import Path
+
+import yaml
+
+from coverage import CoverageSettings
+
+HERE = Path(__file__).resolve().parent
+LAB = HERE.parent
+CONFIGS = {"practice": HERE / "config.yaml", "real": HERE / "config_real.yaml"}
+NAV_TUNING = {"practice": LAB / "config/nav_tuning.yaml", "real": LAB / "config/nav_tuning_real.yaml"}
+
+
+def config_path(arena: str, override: str = "") -> Path:
+    """The settings file: override if given, else the arena's own file."""
+    if override:
+        path = Path(override).expanduser()
+        return path if path.is_absolute() else (Path.cwd() / path).resolve()
+    return CONFIGS.get(arena, CONFIGS["practice"])
+
+
+def nav_tuning_path(arena: str) -> Path:
+    path = NAV_TUNING.get(arena, NAV_TUNING["practice"])
+    return path if path.is_file() else NAV_TUNING["practice"]
+
+
+def load(path) -> dict:
+    return yaml.safe_load(Path(path).read_text())
+
+
+def coverage_settings(cfg: dict) -> CoverageSettings:
+    c = cfg["coverage"]
+    return CoverageSettings(
+        hfov_rad=math.radians(cfg["camera"]["hfov_deg"]), fov_fraction=c["fov_fraction"],
+        max_range=c["max_range"], max_incidence_deg=c["max_incidence_deg"],
+        candidate_spacing=c["candidate_spacing"], candidate_max_cost=c["candidate_max_cost"],
+        unknown_weight=c["unknown_weight"], travel_weight=c["travel_weight"],
+        min_gain=c["min_gain"], pocket_opening_radius=c["pocket_opening_radius"],
+        pocket_wall_weight=c["pocket_wall_weight"], room_look_min_gain=c["room_look_min_gain"],
+        room_min_area=c["room_min_area"], room_match_radius=c["room_match_radius"],
+        pocket_min_area=c["pocket_min_area"], blacklist_radius=c["blacklist_radius"],
+        min_range=c["min_range"])
+
+
+def profile_kwargs(cfg: dict) -> dict:
+    r = cfg["room"]
+    return dict(side_cap=r["side_cap"], sustain=r["door_sustain"], near_wall_t=r["near_wall_t"],
+                width_jump=r["width_jump"], back_window=tuple(r["back_window"]))
+
+
+def view_kwargs(cfg: dict, exclude=()) -> dict:
+    """Arguments for view_pose without a door line (the outside_* ones are added with one)."""
+    r = cfg["room"]
+    return dict(max_view_angle_deg=r["max_view_angle_deg"], max_cost=r["view_max_cost"],
+                fallback_distance=r["fallback_view_distance"], exclude=list(exclude),
+                min_distance=r["view_min_distance"], max_distance=r["view_max_distance"],
+                max_lateral=r["view_max_lateral"])
+
+
+def door_kwargs(cfg: dict) -> dict:
+    r = cfg["room"]
+    return dict(outside_margin=r["outside_margin"], min_outside=r["min_outside"], max_outside=r["max_outside"])
+
+
+def park_kwargs(cfg: dict) -> dict:
+    r = cfg["room"]
+    return dict(back_clearance=r["back_clearance"], door_clearance=r["door_clearance"],
+                side_clearance=r["side_clearance"], fallback_from_wall=r["fallback_park_from_wall"],
+                max_lateral=r["park_max_lateral"], min_from_view=r["park_min_from_view"])
+
+
+def costmap_kwargs(tuning: dict) -> dict:
+    """grid.inflate arguments matching Nav2's global costmap for a nav_tuning file."""
+    return dict(inscribed=tuning["body_radius_m"] + tuning["body_clearance_m"],
+                radius=tuning["obstacle_cost_radius_m"], scaling=tuning["obstacle_cost_decay_factor"])
