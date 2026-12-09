@@ -3,6 +3,8 @@
 store each room's entrance pose, then park inside the target fruit's room.
 
 Needs (SIM): make sim, make mapping, make nav, make decode. Then make blind.
+Options before --ros-args: --arena practice|real picks the SIM sign key (default: $ARENA
+or practice); --config FILE picks the settings (default blind/config.yaml).
 
 Phase 1 EXPLORE (goal-oriented)
   * spin once at the start;
@@ -27,10 +29,12 @@ Any failure stops the mission (no guessing), as in Task 2.
 
 from __future__ import annotations
 
+import argparse
 from collections import deque
 from dataclasses import dataclass, replace
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import threading
@@ -58,11 +62,13 @@ from rclpy.node import Node  # noqa: E402
 from rclpy.qos import QoSProfile, ReliabilityPolicy  # noqa: E402
 from rclpy.time import Time  # noqa: E402
 from sensor_msgs.msg import CameraInfo, Image, LaserScan  # noqa: E402
+from rclpy.utilities import remove_ros_args  # noqa: E402
 from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
 from grid import Grid, wall_facing  # noqa: E402
+from arenas import arena_files, arena_name  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 from spawn import read_record as read_spawn_record  # noqa: E402
 from vision import MarkerTrack, default_intrinsics, make_detector, observe, quaternion_matrix  # noqa: E402
@@ -84,9 +90,11 @@ class MissionError(RuntimeError):
 
 
 class BlindSearch(Node):
-    def __init__(self, cfg: dict):
+    def __init__(self, cfg: dict, arena: str = "practice", config_file: Path = HERE / "config.yaml"):
         super().__init__("lab7_blind_search")
         self.cfg = cfg
+        self.arena = arena_name(arena)
+        self.config_file = config_file
         self.robot = self.declare_parameter("robot_name", "").value
         if not self.robot.startswith("tb_"):
             raise ValueError("Set robot_name to the full tb_<NAME> namespace")
@@ -94,7 +102,7 @@ class BlindSearch(Node):
         self.base_frame = f"{self.robot}/base_footprint"
 
         mission = yaml.safe_load((LAB / ("config/sim_mission.yaml" if sim else "config/real_mission.yaml")).read_text())
-        key_file = LAB / ("config/static/sim_task.yaml" if sim else "config/real_mission.yaml")
+        key_file = arena_files(self.arena)["task"] if sim else LAB / "config/real_mission.yaml"
         task = yaml.safe_load(key_file.read_text())
         self.target_fruit = mission.get("target_fruit")
         self.key = {int(k): str(v) for k, v in task["marker_id_to_fruit"].items()}
@@ -102,7 +110,7 @@ class BlindSearch(Node):
             raise ValueError(f"target_fruit {self.target_fruit!r} is not in the marker key {self.key}")
         side = cfg["camera"]["marker_side_m"] or task.get("markers", {}).get("black_square_m")
         if not side:
-            raise ValueError("Set camera.marker_side_m in blind/config.yaml (no size in the task file)")
+            raise ValueError(f"Set camera.marker_side_m in {config_file.name} (no size in the task file)")
         self.marker_side = float(side)
         self.detect = make_detector(task.get("marker_dictionary", "DICT_4X4_50"))
 
@@ -760,8 +768,14 @@ class BlindSearch(Node):
     def run(self):
         self.wait_ready()
         self.result["start_pose"] = [round(v, 3) for v in self.robot_pose()]
-        if self.get_parameter("use_sim_time").value and (spawn := read_spawn_record()):
-            self.result["sim_spawn"] = spawn  # where the SIM launch put the robot (arena frame)
+        self.result["config_file"] = self.config_file.name
+        if self.get_parameter("use_sim_time").value:
+            self.result["arena"] = self.arena
+            if spawn := read_spawn_record():
+                self.result["sim_spawn"] = spawn  # where the SIM launch put the robot (arena frame)
+                if spawn.get("arena", "practice") != self.arena:
+                    raise MissionError(f"The SIM runs ARENA={spawn.get('arena', 'practice')}, "
+                                       f"but blind search was given ARENA={self.arena}")
         self.result["target_fruit"] = self.target_fruit
         t0 = time.monotonic()
         self.phase_explore()
@@ -830,9 +844,16 @@ class BlindSearch(Node):
 
 
 def main():
-    cfg = yaml.safe_load((HERE / "config.yaml").read_text())
+    parser = argparse.ArgumentParser(description="Lab 7 blind search")
+    parser.add_argument("--arena", default=os.environ.get("ARENA", ""), help="SIM arena: practice or real")
+    parser.add_argument("--config", default="", help="settings file (default blind/config.yaml)")
+    args = parser.parse_args(remove_ros_args(sys.argv)[1:])
+    config_file = Path(args.config).expanduser() if args.config else HERE / "config.yaml"
+    if not config_file.is_absolute():
+        config_file = (Path.cwd() / config_file).resolve()
+    cfg = yaml.safe_load(config_file.read_text())
     rclpy.init()
-    node = BlindSearch(cfg)
+    node = BlindSearch(cfg, arena_name(args.arena), config_file)
     executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(node)
     threading.Thread(target=executor.spin, daemon=True).start()

@@ -1,4 +1,4 @@
-"""Lab 7 practice arena, temporary RGB Burger and visible ArUco boards."""
+"""Lab 7 SIM arena (practice or real scale), temporary RGB Burger and visible ArUco boards."""
 
 import importlib.util
 import json
@@ -30,22 +30,29 @@ def _launch_nodes(context):
         raise ValueError("robot_name must be tb_<NAME> (e.g. tb_ada)")
 
     lab_dir = Path(__file__).resolve().parents[1]
-    world_path = lab_dir / "worlds/arena.world"
+    spec = importlib.util.spec_from_file_location("lab7_arenas", lab_dir / "scripts/arenas.py")
+    arenas = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(arenas)
+    arena = arenas.arena_name(LaunchConfiguration("arena").perform(context))
+    files = arenas.arena_files(arena)
+    world_path = files["world"]
     if not world_path.is_file():
-        raise FileNotFoundError("Missing arena world; run make arena")
+        raise FileNotFoundError(f"Missing {world_path.name}; run python3 scripts/build_arena.py {arena}")
 
     spec = importlib.util.spec_from_file_location("lab7_sim_assets", lab_dir / "scripts/sim_assets.py")
     assets = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(assets)
-    geometry = json.loads((lab_dir / "config/static/arena.json").read_text())
-    task = assets.load_task(Path(LaunchConfiguration("task_config").perform(context)))
+    geometry = json.loads(files["geometry"].read_text())
+    task_config = LaunchConfiguration("task_config").perform(context)
+    task = assets.load_task(Path(task_config) if task_config else files["task"])
     spec = importlib.util.spec_from_file_location("lab7_spawn", lab_dir / "scripts/spawn.py")
     spawn = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(spawn)
     start, record = spawn.resolve_start(LaunchConfiguration("start").perform(context),
                                         LaunchConfiguration("spawn_seed").perform(context), geometry, task)
     x, y, yaw = assets.arena_pose_to_world(geometry, start)
-    spawn.write_record(record, (x, y, yaw))  # AMCL seeds and blind search records from this
+    record["arena"] = arena
+    spawn.write_record(record, (x, y, yaw), arena)  # AMCL seeds and blind search records from this
     print(f"[sim.launch] {spawn.describe(record)}", flush=True)
 
     gazebo_ros = Path(get_package_share_directory("gazebo_ros"))
@@ -126,8 +133,12 @@ def generate_launch_description():
             description="Gazebo camera output, use a separate decoder for H.264",
         ),
         DeclareLaunchArgument(
-            "task_config", default_value=str(Path(__file__).resolve().parents[1] / "config/static/sim_task.yaml"),
-            description="SIM practice marker placements and start pose",
+            "arena", default_value=os.environ.get("ARENA", "") or "practice",
+            description="practice (twice the lab arena's size) or real (the lab arena's measured size)",
+        ),
+        DeclareLaunchArgument(
+            "task_config", default_value="",
+            description="SIM marker placements and start pose; empty uses the arena's task file",
         ),
         DeclareLaunchArgument(
             "start", default_value="A",

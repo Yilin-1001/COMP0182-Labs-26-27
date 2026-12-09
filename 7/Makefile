@@ -1,7 +1,7 @@
 -include .env
 
 # record caller origins before assigning defaults
-$(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI MAP TURTLEBOT3_MODEL CAMERA_TOPIC START SEED,\
+$(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL CAMERA_TOPIC START SEED BLIND_CONFIG,\
   $(eval ENV_ORIGIN_$(name) := $(origin $(name))))
 
 ##@ Variables
@@ -15,8 +15,10 @@ export USE_SIM_TIME ?= true
 export ROS_LOCALHOST_ONLY ?= 1
 ## Open the simulator GUI
 export GUI ?= true
-## Map YAML to load
-export MAP ?= maps/arena.yaml
+## SIM arena: practice (twice the lab arena's size) or real (its measured size)
+export ARENA ?= practice
+## Map YAML to load (default: the ARENA's map)
+export MAP ?= $(if $(filter real,$(ARENA)),maps/arena_real.yaml,maps/arena.yaml)
 ## TurtleBot3 model
 export TURTLEBOT3_MODEL ?= burger
 ## Override the decoded image topic for the camera check
@@ -25,14 +27,16 @@ export CAMERA_TOPIC ?=
 export START ?= A
 ## Seed for START=random or hidden (empty: a new one each launch)
 export SEED ?=
+## Blind-search settings file (empty: blind/config.yaml)
+export BLIND_CONFIG ?=
 
 # make settings
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 # configuration: .env, shell, defaults
-DEFAULT_VARS := USE_SIM_TIME ROS_LOCALHOST_ONLY GUI MAP TURTLEBOT3_MODEL START
-CONFIG_VARS := ROBOT_NAME ROS_DOMAIN_ID $(DEFAULT_VARS) CAMERA_TOPIC SEED
+DEFAULT_VARS := USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL START
+CONFIG_VARS := ROBOT_NAME ROS_DOMAIN_ID $(DEFAULT_VARS) CAMERA_TOPIC SEED BLIND_CONFIG
 
 # mast-head
 COLOUR_RESET  := \033[0m
@@ -55,7 +59,7 @@ EXPLORE_REV := 326cf8a0b487c34246bb8f3326afbcd69576dc60
 EXPLORE_PATCH := $(abspath patches/explore_lite_viewpoints.patch)
 
 .PHONY: mast-head help require-robot require-sim build sim localise mapping nav \
-	rviz teleop pose explore decode mission check check-hardware blind blind-test
+	rviz teleop pose explore decode mission check check-hardware blind blind-test arena
 
 mast-head:
 	@printf '$(COLOUR_CYAN)==>$(COLOUR_RESET) Lab 7: ArUco Markers and CV\n'
@@ -94,12 +98,12 @@ build: mast-head ## Build the Humble planner and mission packages
 	@$(ROS_BASE) mkdir -p ros2_ws && cd ros2_ws && colcon build --base-paths ../packages --symlink-install --packages-up-to planner mission
 
 ##@ Simulation and navigation
-sim: ## Start Gazebo in simulation time (START=random or hidden for a random spawn)
+sim: ## Start Gazebo in simulation time (START=random or hidden; ARENA=real for the real-size arena)
 	@$(ROS_BASE) exec ros2 launch ./launch/sim.launch.py "robot_name:=$$ROBOT_NAME" "gui:=$$GUI" \
-		"start:=$${START:-A}" $${SEED:+"spawn_seed:=$$SEED"}
+		"arena:=$$ARENA" "start:=$${START:-A}" $${SEED:+"spawn_seed:=$$SEED"}
 
 localise: ## Start the supplied map and AMCL
-	@$(ROS_BASE) exec ros2 launch ./launch/amcl.launch.py "robot_name:=$$ROBOT_NAME" "map_file:=$$MAP" "use_sim_time:=$$USE_SIM_TIME" "seed_start:=$$USE_SIM_TIME"
+	@$(ROS_BASE) exec ros2 launch ./launch/amcl.launch.py "robot_name:=$$ROBOT_NAME" "map_file:=$$MAP" "use_sim_time:=$$USE_SIM_TIME" "seed_start:=$$USE_SIM_TIME" "arena:=$$ARENA"
 
 mapping: ## Start RTAB-Map with AMCL stopped
 	@$(ROS_BASE) exec ros2 launch ./launch/rtab.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME"
@@ -143,11 +147,15 @@ mission: ## Run the autonomous marker mission with recorded poses
 
 ##@ Blind search (Task 3 extension)
 blind: ## Find the signs without a map, read each entrance, park in the target room
-	@$(ROS_OVERLAY) exec python3 blind/blind_search.py --ros-args \
+	@$(ROS_OVERLAY) exec python3 blind/blind_search.py --arena "$$ARENA" $${BLIND_CONFIG:+--config "$$BLIND_CONFIG"} --ros-args \
 		-p "robot_name:=$$ROBOT_NAME" -p "use_sim_time:=$$USE_SIM_TIME"
 
 blind-test: ## Offline checks of the blind-search geometry on the SIM map
 	@python3 blind/tests/test_offline.py
+
+##@ Arenas
+arena: ## Rebuild the ARENA's Gazebo world and map from its config/static JSON
+	@python3 scripts/build_arena.py "$$ARENA"
 
 ##@ Checks
 check-hardware: ## Check the configured TurtleBot is visible

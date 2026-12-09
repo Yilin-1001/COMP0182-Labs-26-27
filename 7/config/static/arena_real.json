@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "description": "Real-size simulation arena: the lab's physical arena at its measured size, for SIM tuning that carries over to the real robot.",
+  "provenance": {
+    "geometry_source": "Arena photographs; outer size and brick length measured with a tape.",
+    "layout_reference": "Same layout as config/static/arena.json (practice), which is this arena with XY doubled and thicker walls.",
+    "scale_status": "REAL SCALE FROM PHOTOS: outer size and brick length measured; wall positions inferred from brick counts and photo rectification, about +/-0.1 m.",
+    "reconstruction_notes": [
+      "Outer size 3.18 m x 3.00 m to the outside of the perimeter; walls are one brick thick (0.17 m) and 0.30 m high.",
+      "Interior wall ends are rounded to 0.01 m; re-measure them on the real arena and rebuild with make arena ARENA=real.",
+      "The arena frame is the world frame (no rotation or offset), so map, world and arena coordinates are the same.",
+      "No official coursework start, B1/B2/B3 entrance or fruit assignment is encoded."
+    ]
+  },
+  "generated_notes": {
+    "world": "Generated from Lab 7 config/static/arena_real.json by scripts/build_arena.py; REAL SCALE FROM PHOTOS: outer size and brick length measured; wall positions inferred from brick counts and photo rectification, about +/-0.1 m",
+    "map_yaml": "generated from config/static/arena_real.json by scripts/build_arena.py. REAL SCALE FROM PHOTOS",
+    "pgm": "Generated from config/static/arena_real.json; REAL SCALE FROM PHOTOS."
+  },
+  "arena_size_m": [3.18, 3.0],
+  "wall_height_m": 0.3,
+  "overview_camera_height_m": 4.5,
+  "spawn_clearance_m": 0.3,
+  "world_from_arena": {
+    "translation_m": [0.0, 0.0, 0.0],
+    "yaw_rad": 0.0,
+    "convention": "world_xy = R(yaw_rad) * arena_xy + translation_m.xy; world_yaw = arena_yaw + yaw_rad"
+  },
+  "spawn_pose_arena": [1.59, 1.5, 0.0],
+  "map": {
+    "resolution_m": 0.05,
+    "padding_m": 0.3,
+    "occupied_pixel": 0,
+    "free_pixel": 254,
+    "unknown_pixel": 205,
+    "occupied_thresh": 0.65,
+    "free_thresh": 0.196,
+    "raster_policy": "A cell is occupied if its closed square intersects any wall collision footprint. Exterior cells are unknown."
+  },
+  "walls": [
+    {"name": "perimeter_front", "bounds_m": [0.0, 0.0, 3.18, 0.17]},
+    {"name": "perimeter_rear", "bounds_m": [0.0, 2.83, 3.18, 3.0]},
+    {"name": "perimeter_left", "bounds_m": [0.0, 0.17, 0.17, 2.83]},
+    {"name": "perimeter_right", "bounds_m": [3.01, 0.17, 3.18, 2.83]},
+    {"name": "front_divider_left", "bounds_m": [1.17, 0.17, 1.34, 1.0]},
+    {"name": "front_divider_right", "bounds_m": [1.84, 0.17, 2.01, 1.0]},
+    {"name": "rear_divider_left", "bounds_m": [1.17, 2.0, 1.34, 2.83]},
+    {"name": "rear_divider_right", "bounds_m": [1.84, 2.0, 2.01, 2.83]},
+    {"name": "left_front_protrusion", "bounds_m": [0.17, 0.73, 0.67, 0.9]},
+    {"name": "left_front_return", "bounds_m": [0.5, 0.9, 0.67, 1.4]},
+    {"name": "left_rear_protrusion", "bounds_m": [0.17, 1.88, 0.67, 2.05]},
+    {"name": "right_front_protrusion", "bounds_m": [2.36, 1.0, 3.01, 1.17]},
+    {"name": "right_rear_protrusion", "bounds_m": [2.36, 1.88, 3.01, 2.05]}
+  ]
+}

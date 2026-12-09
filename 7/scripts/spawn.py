@@ -1,7 +1,7 @@
 """Choose the SIM spawn pose: start A, a random pose, or a pose with no sign in sight.
 
-Poses are [x, y, yaw] in the arena frame of config/static/arena.json (x right, y towards
-the rear rooms). Modes:
+Poses are [x, y, yaw] in the arena frame of the arena's geometry file (x right, y towards
+the rear rooms; ARENA=practice is config/static/arena.json). Modes:
 
   A        the start in the task file (default)
   random   any free pose outside the sign rooms, any heading
@@ -13,6 +13,7 @@ The same mode and seed always give the same pose. Preview from the lab folder:
 
   python3 scripts/spawn.py hidden --seed 3
   python3 scripts/spawn.py hidden --count 10
+  python3 scripts/spawn.py hidden --arena real
 """
 
 import argparse
@@ -26,6 +27,7 @@ LAB = Path(__file__).resolve().parents[1]
 SPAWN_RECORD = LAB / ".sim_spawn.json"  # written by the SIM launch, read by AMCL and blind search
 
 CLEARANCE_M = 0.45      # from any wall: clear of the Nav2 inflation, room for the start spin
+                        # (an arena's spawn_clearance_m replaces it: small arenas need less)
 GRID_STEP_M = 0.05      # candidate spacing
 MAX_INCIDENCE_DEG = 75  # a sign seen more obliquely than this does not count as visible
 MODES = ("A", "random", "hidden")
@@ -98,16 +100,21 @@ def visible_signs(geometry, task, x, y):
     return out
 
 
+def spawn_clearance(geometry):
+    return float(geometry.get("spawn_clearance_m", CLEARANCE_M))
+
+
 def candidates(geometry, task, mode):
     """Free arena positions allowed for the mode, on a GRID_STEP_M grid."""
     w, h = geometry["arena_size_m"]
     top = room_line_y(geometry)
+    gap = spawn_clearance(geometry)
     out = []
     nx, ny = int(w / GRID_STEP_M), int(h / GRID_STEP_M)
     for i in range(nx + 1):
         for j in range(ny + 1):
             x, y = i * GRID_STEP_M, j * GRID_STEP_M
-            if y > top - CLEARANCE_M or clearance(geometry, x, y) < CLEARANCE_M:
+            if y > top - gap or clearance(geometry, x, y) < gap:
                 continue
             if mode == "hidden" and visible_signs(geometry, task, x, y):
                 continue
@@ -142,8 +149,9 @@ def resolve_start(spec, seed, geometry, task):
     return pose, {"mode": "pose", "seed": None, "pose_arena": pose}
 
 
-def write_record(record, world_pose):
-    SPAWN_RECORD.write_text(json.dumps({**record, "pose_world": [round(v, 4) for v in world_pose]}, indent=2))
+def write_record(record, world_pose, arena="practice"):
+    SPAWN_RECORD.write_text(json.dumps(
+        {**record, "arena": arena, "pose_world": [round(v, 4) for v in world_pose]}, indent=2))
 
 
 def read_record():
@@ -161,29 +169,36 @@ def describe(record):
         again = f"START={record['mode']} SEED={record['seed']}"
     else:
         again = "START=A" if record["mode"] == "A" else f"START={x:g},{y:g},{yaw:g}"
-    return (f"SIM spawn ({record['mode']}{seed}): arena x={x:.2f} y={y:.2f} "
+    arena = record.get("arena", "practice")
+    if arena != "practice":
+        again = f"ARENA={arena} {again}"
+    return (f"SIM spawn ({record['mode']}{seed}, {arena} arena): x={x:.2f} y={y:.2f} "
             f"yaw={math.degrees(yaw):.0f} deg; repeat with {again}")
 
 
 def main():
     import sys
     sys.path.insert(0, str(LAB / "scripts"))
+    from arenas import arena_files, arena_name
     from sim_assets import load_task
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("start", nargs="?", default="hidden")
     parser.add_argument("--seed", default="")
     parser.add_argument("--count", type=int, default=1, help="list this many seeds, from --seed (default 0)")
-    parser.add_argument("--task", default=str(LAB / "config/static/sim_task.yaml"))
+    parser.add_argument("--arena", default="", help="practice (default) or real")
+    parser.add_argument("--task", help="default: the arena's SIM task file")
     args = parser.parse_args()
-    geometry = json.loads((LAB / "config/static/arena.json").read_text())
-    task = load_task(Path(args.task))
+    arena = arena_name(args.arena)
+    files = arena_files(arena)
+    geometry = json.loads(files["geometry"].read_text())
+    task = load_task(Path(args.task) if args.task else files["task"])
     if args.count > 1:
         first = int(args.seed or 0)
         for s in range(first, first + args.count):
-            print(describe(resolve_start(args.start, s, geometry, task)[1]))
+            print(describe({**resolve_start(args.start, s, geometry, task)[1], "arena": arena}))
     else:
-        print(describe(resolve_start(args.start, args.seed, geometry, task)[1]))
+        print(describe({**resolve_start(args.start, args.seed, geometry, task)[1], "arena": arena}))
     if args.start in ("random", "hidden"):
         print(f"{len(candidates(geometry, task, args.start))} candidate positions")
 

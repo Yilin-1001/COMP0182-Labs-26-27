@@ -1,0 +1,8 @@
+# generated from config/static/arena_real.json by scripts/build_arena.py. REAL SCALE FROM PHOTOS
+image: arena_real.pgm
+mode: trinary
+resolution: 0.05
+origin: [-0.3, -0.3, 0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+from arenas import arena_files, arena_name
 from sim_assets import arena_pose_to_world, load_task
 from spawn import read_record
 
@@ -91,9 +93,14 @@ def _launch_nodes(context):
 
     initial_pose = {}
     if seed_start:
-        task = load_task(ROOT / "config/static/sim_task.yaml")
-        geometry = json.loads((ROOT / "config/static/arena.json").read_text())
+        arena = arena_name(LaunchConfiguration("arena").perform(context))
+        files = arena_files(arena)
+        task = load_task(files["task"])
+        geometry = json.loads(files["geometry"].read_text())
         record = read_record()  # the SIM launch records where it spawned the robot
+        if record and record.get("arena", "practice") != arena:
+            raise ValueError(f"The SIM was started with ARENA={record.get('arena', 'practice')}, "
+                             f"but AMCL was asked for ARENA={arena}; use the same arena for both")
         x, y, yaw = arena_pose_to_world(geometry, record["pose_arena"] if record else task["start"]["pose_arena"])
         initial_pose = {"set_initial_pose": True, "always_reset_initial_pose": True,
                         "initial_pose.x": x, "initial_pose.y": y,
@@ -169,6 +176,10 @@ def generate_launch_description():
                 default_value="true",
                 choices=["true", "false"],
                 description="Use Gazebo time; set false for a physical robot",
+            ),
+            DeclareLaunchArgument(
+                "arena", default_value=os.environ.get("ARENA", "") or "practice",
+                description="SIM only: the arena whose spawn seeds AMCL (practice or real)",
             ),
             DeclareLaunchArgument(
                 "seed_start", default_value="false", choices=["true", "false"],

@@ -1,0 +1,51 @@
+# SIM setup for ARENA=real: the lab arena at its measured size (config/static/arena_real.json).
+# Record your own poses in config/sim_mission.yaml.
+# planar poses use the arena axes: x right, y towards the rear rooms; this arena's
+# frame is the world frame, so these are also map coordinates
+# rear rooms (inner faces): B1 x 0.17-1.17, B2 x 1.34-1.84, B3 x 2.01-3.01; y 2.00-2.83
+schema_version: 1
+profile: sim_practice           # the schema name sim_assets.validate_task expects
+marker_dictionary: DICT_4X4_50
+marker_id_to_fruit:
+  7: banana
+  23: apple
+  42: strawberry
+
+markers:
+  black_square_m: 0.18           # same as the practice SIM; measure the real signs (sim2real B1)
+  board_size_m: 0.24
+  placements:                    # centred on each rear room's back wall, 0.02 m in front of it
+    B1:
+      id: 7
+      position_arena_m: [0.67, 2.81, 0.16]
+      facing_yaw_arena_rad: -1.5707963267948966
+    B2:
+      id: 23
+      position_arena_m: [1.59, 2.81, 0.16]
+      facing_yaw_arena_rad: -1.5707963267948966
+    B3:
+      id: 42
+      position_arena_m: [2.51, 2.81, 0.16]
+      facing_yaw_arena_rad: -1.5707963267948966
+
+start:
+  name: A
+  pose_arena: [1.59, 1.5, 1.5707963267948966]
+
+# reference poses only (nothing reads them): corridor view of each sign, then just inside its room
+visit_order: [B1, B2, B3]
+stations:
+  B1:
+    observation_pose_arena: [0.85, 1.6, 1.7180]
+    entry_pose_arena: [0.67, 2.35, 1.5707963267948966]
+  B2:
+    observation_pose_arena: [1.59, 1.6, 1.5707963267948966]
+    entry_pose_arena: [1.59, 2.35, 1.5707963267948966]
+  B3:
+    observation_pose_arena: [2.51, 1.55, 1.5707963267948966]
+    entry_pose_arena: [2.51, 2.35, 1.5707963267948966]
+
+observation:
+  consistent_frames: 3
+  max_image_age_s: 1.0
+  window_seconds: 10.0

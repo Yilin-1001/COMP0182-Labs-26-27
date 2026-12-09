@@ -148,5 +148,74 @@ class ArenaGeometryTests(unittest.TestCase):
                         self.assertFalse(any(point_in_box(cx + fx * res, cy + fy * res, b) for b in self.boxes), (col, row, "wall crossing in unoccupied cell"))
 
 
+class RealArenaTests(unittest.TestCase):
+    """ARENA=real: the lab arena at its measured size."""
+
+    @classmethod
+    def setUpClass(cls):
+        from arenas import arena_files
+        from sim_assets import load_task
+        cls.practice_files = arena_files("practice")
+        cls.files = arena_files("real")
+        cls.geometry = json.loads(cls.files["geometry"].read_text())
+        cls.task = load_task(cls.files["task"])
+        cls.meta = yaml.safe_load(cls.files["map"].read_text())
+        image = cv2.imread(str(cls.files["pgm"]), cv2.IMREAD_GRAYSCALE)
+        cls.meta["height"], cls.meta["width"] = image.shape
+        cls.pixels = image.ravel()
+        cls.boxes = parsed_collision_boxes(cls.files["world"].read_bytes())
+        sx, sy, _ = arena_pose_to_world(cls.geometry, cls.geometry["spawn_pose_arena"])
+        cls.reachable = flood(cls.meta, cls.pixels, cell_index(cls.meta, sx, sy))
+
+    def test_committed_files_match_the_builder(self):
+        import tempfile
+        from build_arena import build
+        for arena, files in (("practice", self.practice_files), ("real", self.files)):
+            with tempfile.TemporaryDirectory() as out:
+                build(arena, out)
+                for key in ("world", "map", "pgm"):
+                    built = (Path(out) / files[key].name).read_bytes()
+                    self.assertEqual(built, files[key].read_bytes(), f"{files[key].name}: run make arena ARENA={arena}")
+
+    def test_measured_size_and_frame(self):
+        self.assertEqual(self.geometry["arena_size_m"], [3.18, 3.0])
+        self.assertEqual(len(self.boxes), 13)
+        self.assertEqual(arena_pose_to_world(self.geometry, (1.0, 2.0, 0.5)), (1.0, 2.0, 0.5))
+        self.assertEqual(self.meta["origin"], [-0.3, -0.3, 0])
+
+    def test_perimeter_is_closed_and_rooms_connect(self):
+        self.assertFalse(reaches_edge(self.meta, self.reachable))
+        probes = [(0.67, 0.45), (1.59, 0.45), (2.6, 0.5), (0.67, 2.4), (1.59, 2.4), (2.51, 2.4),
+                  (0.3, 1.2), (1.59, 1.5), (2.8, 1.5)]
+        for x, y in probes:
+            cell = cell_index(self.meta, x, y)
+            self.assertEqual(pixel(self.meta, self.pixels, *cell), 254, (x, y))
+            self.assertIn(cell, self.reachable, (x, y))
+
+    def test_map_covers_every_wall_and_nothing_else(self):
+        res, (ox, oy, _) = self.meta["resolution"], self.meta["origin"]
+        for row in range(self.meta["height"]):
+            for col in range(self.meta["width"]):
+                cx, cy = ox + (col + 0.5) * res, oy + (row + 0.5) * res
+                value = pixel(self.meta, self.pixels, col, row)
+                if any(point_in_box(cx, cy, b) for b in self.boxes):
+                    self.assertEqual(value, 0, (col, row))
+                if value != 0:
+                    for fx, fy in ((-0.499, -0.499), (-0.499, 0.499), (0.499, -0.499), (0.499, 0.499)):
+                        self.assertFalse(any(point_in_box(cx + fx * res, cy + fy * res, b) for b in self.boxes))
+
+    def test_task_poses_are_inside_free_space(self):
+        from spawn import clearance
+        start = self.task["start"]["pose_arena"]
+        self.assertGreaterEqual(clearance(self.geometry, *start[:2]), self.geometry["spawn_clearance_m"])
+        for station in self.task["stations"].values():
+            for pose in station.values():
+                self.assertGreaterEqual(clearance(self.geometry, *pose[:2]), 0.2, pose)
+        for placement in self.task["markers"]["placements"].values():
+            x, y, z = placement["position_arena_m"]
+            self.assertAlmostEqual(y, 2.81)  # just in front of the rear wall's inner face
+            self.assertLess(z + self.task["markers"]["board_size_m"] / 2, self.geometry["wall_height_m"])
+
+
 if __name__ == "__main__":
     unittest.main()
