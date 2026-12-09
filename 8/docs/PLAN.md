@@ -1,0 +1,307 @@
+# Challenge 2 实现计划（v0.1 草案）
+
+> 配套 [SPEC.md](SPEC.md) v1.5 使用。SPEC 规定"做成什么样"，本计划规定**实现顺序、模块接口和每一步的完成标准**。
+> 第 0 步的接口一旦确认，后续步骤只按接口实现；若必须改接口，先改本文件再改代码。
+
+---
+
+## 1. 总体顺序
+
+两条线并行推进，在第 6 步汇合：
+
+```mermaid
+flowchart LR
+    S0["0 接口与类型"] --> S1["1 grid_builder"]
+    S1 --> S2["2 validity + executor_core + adg"]
+    S2 --> S3["3 env_2d + baselines"]
+    S3 --> S4["4 benchmark 数据集与场景 H"]
+    S4 --> S5["5 2D 基线冻结"]
+    G["G Gazebo 改造<br/>(world / 3 车 / 双足迹 / 真值 / 限速)"] --> S6
+    S5 --> S6["6 ros2_executor + CBS 跑通场景 H"]
+    S6 --> S7["7 DQN 训练与三方对比"]
+    S3 -.-> S7
+```
+
+- **2D 线（0 → 5）**：纯 Python，不依赖 ROS，全部可以离线单测。
+- **Gazebo 线（G）**：只改 Lab 8 的启动与仿真资源，不依赖 2D 线，可以从第 0 步起同时开工。它的集成风险最大，越早暴露问题越好。
+- **DQN（7）**：代码可以在第 3 步之后开始写，正式训练要等第 4 步的数据集冻结。
+
+---
+
+## 2. 通用约定
+
+- **位置与运行方式**：新代码放在 `8/marl_swap/` 包内，从 `8/` 目录运行（`python3 -m marl_swap.<module>`），直接 `import exercises.*` 复用 Lab 8 代码，不修改 `exercises/`。
+- **测试**：`8/marl_swap/tests/`，用 pytest：`python3 -m pytest marl_swap/tests -q`。另在 Makefile 加 `swap-test` 目标；原有 `make check` 不变，且每一步完成后都要确认它仍然通过。
+- **单位与坐标**：几何计算一律用 `arena_grid` 坐标系下的**米**。格子用整数 `Cell = (i, j)`，与 Lab 8 的 `Cell` 类型相同。只有 ROS 接口层才转换到 `map` 坐标系。
+- **数据与产物**：
+  - 冻结数据（网格、测试集、验证集、场景 H）放 `8/marl_swap/data/`，**纳入 git**；
+  - 运行输出（日志、检查点、图表）放 `8/results/challenge2/`，该目录已被 `.gitignore` 忽略，不提交。
+- **确定性**：所有随机过程显式传入种子；同一输入必须得到同一输出，测试要覆盖这一点。
+- **提交**：每完成一步、测试通过后提交一次，一个逻辑改动一个提交。
+
+---
+
+## 3. 第 0 步：接口与类型（先定下来）
+
+### 3.1 基本类型（`marl_swap/types.py`）
+
+```python
+Cell = tuple[int, int]                       # 与 exercises.supplied.grid.Cell 一致
+
+class Action(Enum):                          # 顺序固定，平局打破也用这个顺序
+    N = (0, 1); S = (0, -1); E = (1, 0); W = (-1, 0); WAIT = (0, 0)
+
+@dataclass(frozen=True)
+class Move:                                  # 一条已承诺的边（WAIT 时 source == target）
+    source: Cell
+    target: Cell
+
+class Status(Enum):
+    IDLE        # 在格心静止，可接受新动作
+    IN_TRANSIT  # 正在执行已承诺的边
+    DEFERRED    # 已获批准，但须等前车腾空才出发（同批排序或 ADG 依赖）
+    PARKED      # 已到终点，且本回合不会再移动（仅用于 CBS 计划结束后）
+
+@dataclass
+class RobotState:
+    name: str                                # "A" / "B" / "C"
+    cell: Cell                               # 逻辑所在格：在途时为承诺边的起点，到达后更新
+    goal: Cell
+    status: Status
+    committed: Move | None                   # IN_TRANSIT / DEFERRED 时非空
+    progress: float                          # 承诺边上的投影比例，截断到 [0, 1]；IDLE 时为 0
+    pose_xy: tuple[float, float]             # 当前位置（arena_grid 米），2D 中由仿真计算，ROS 中来自 TF
+    pose_stamp: float                        # 位姿时间戳（秒；2D 中为 tick 序号）
+    wait_steps: int                          # 连续 Wait 步数（观测用）
+
+JointAction = dict[str, Action]              # 只含本次需要决策的空闲车；在途车的动作是强制动作
+```
+
+### 3.2 网格（`marl_swap/grid_builder.py` 的输出）
+
+```python
+@dataclass(frozen=True)
+class ArenaGrid:
+    meta: GridMeta            # map_sha256, map_yaml, tx, ty, theta, cell_m=0.15, r_wall=0.17, min_sep=0.34, shape
+    cells: frozenset[Cell]    # V_main
+    edges: frozenset[frozenset[Cell]]   # 通过连续净空校验的无向边
+    rooms: dict[str, frozenset[Cell]]   # "B1".."F3" → 房间格集合
+    doorways: dict[str, frozenset[Cell]]  # 门道格（只用于日志、绘图、延迟触发）
+
+    def neighbours(self, c: Cell) -> list[Cell]          # 顺序：E, W, N, S（与 Lab 8 Grid 相同）
+    def legal(self, c: Cell, a: Action) -> bool
+    def dist(self, u: Cell, g: Cell) -> int              # 预计算最短路表；不可达抛异常
+    def center(self, c: Cell) -> tuple[float, float]     # arena_grid 米
+    def to_map(self, xy) -> tuple[float, float]          # (tx, ty, θ) 正变换
+    def from_map(self, xy) -> tuple[float, float]        # 逆变换
+    def to_lab8_costmap(self) -> Costmap                 # 0.15 m 分辨率；V_main 内代价 0，其余 254；供 Lab 8 CBS 使用
+```
+
+保存为 `marl_swap/data/grid_arena_real.json`（含 `dist` 表；138 × 138 规模很小）。加载时校验地图 SHA-256，不一致就报错。
+
+### 3.3 几何（`marl_swap/geometry.py`）
+
+```python
+def point_segment_distance(p, a, b) -> float
+def segment_segment_distance(a0, a1, b0, b1) -> float           # 静态最小距离（异步保守判据）
+def sync_min_distance(a0, a1, b0, b1) -> float                 # 包装 exercises.supplied.paths.minimum_distance，换算成米
+def segment_to_pixel_squares_distance(a, b, squares) -> float  # 斜向净空校验（grid_builder 用）
+```
+
+所有阈值比较统一使用 `>= threshold - 1e-10`。
+
+### 3.4 名义合法性（`marl_swap/validity.py`，SPEC §4.1 / §4.4）
+
+```python
+def nominal_check(grid, cur: dict[str, Cell], nxt: dict[str, Cell]) -> Violation | None
+    # 依次检查：静态净空、顶点冲突、边对换、同步连续净距；返回首个违规及原因，合法返回 None
+
+def valid_joint_actions(grid, states: dict[str, RobotState]) -> list[dict[str, Action]]
+    # 空闲车枚举 5 个动作，在途车/DEFERRED 车动作固定；
+    # 保留"名义合法 + 对在途剩余扫掠段与静止车的静态距离 ≥ 0.34 m"的组合；
+    # 结果按 Action 顺序确定性排序；全 WAIT 组合必然在内
+```
+
+### 3.5 统一异步执行器核心（`marl_swap/executor_core.py`，SPEC §4.2）
+
+**与时间无关、与 ROS 无关**。2D 仿真器和 ROS 节点都只做三件事：喂位姿、提交请求、执行它给出的指令。
+
+```python
+class ExecutorCore:
+    def __init__(self, grid: ArenaGrid, robots: dict[str, RobotState], log: EventLog)
+
+    # 输入
+    def update_pose(self, name, xy, stamp) -> None            # 更新位置与边上进度
+    def submit(self, batch: dict[str, Move]) -> BatchResult    # 原子批准一批动作
+        # 对批内每对动作做并行/排序分类；排序者设为 DEFERRED 并记录依赖（前车, 后车）；
+        # 对在途剩余扫掠段与静止车再查一次；任何一项不过则整批拒绝并说明原因
+    def mark_arrived(self, name) -> None                      # 到达已确认（2D：仿真到达；ROS：SUCCEEDED + TF ≤ 6 cm 且在格内）
+
+    # 输出
+    def releasable(self) -> list[str]                         # 依赖已满足的 DEFERRED 车：
+        # 前车新鲜位姿 + 剩余承诺轨迹 与 后车整条候选边的可预见最近中心距 ≥ 0.34 m
+    def start(self, name) -> Move                             # 把 DEFERRED/新批准的车置为 IN_TRANSIT，返回要下发的边
+    def snapshot(self) -> dict[str, RobotState]
+
+    # 监控
+    def separation_status(self) -> list[PairDistance]         # 三对实测中心距，供违规/急停判定
+```
+
+辅助函数（单独测试）：
+
+```python
+def classify_pair(m1: Move, m2: Move) -> Literal["parallel", "first_then_second", "second_then_first"]
+    # 前提是两者已通过同步校验；若出现"两种顺序都行"或"都不行"，抛异常（枚举已证明不会出现）
+```
+
+### 3.6 ADG（`marl_swap/adg.py`，SPEC §4.3）
+
+```python
+@dataclass(frozen=True)
+class AdgNode:
+    robot: str
+    index: int            # 该车第几个移动动作（压缩掉 Wait）
+    step: int             # 在 CBS 计划中的到达步 t
+    move: Move
+
+class Adg:
+    @classmethod
+    def from_paths(cls, grid, paths: dict[str, list[Cell]]) -> "Adg"   # Type-1 + 足迹跨车依赖 + 同步排序；有环抛 AdgCycle
+    def ready(self, done: set[AdgNode]) -> list[AdgNode]               # 前驱都已完成的下一个动作
+```
+
+CBS 执行器每轮把 `ready()` 的动作作为一批交给 `ExecutorCore.submit`。若 ADG 认为可以走、执行器却拦下，记为"ADG/执行器不一致"事件（视为 bug 指标，正常应为 0）。
+
+### 3.7 方法接口（`marl_swap/baselines.py`、`marl_swap/dqn_vdn.py`）
+
+```python
+class OnlinePolicy(Protocol):              # 规则放行、DQN
+    def decide(self, grid, states, valid: list[dict[str, Action]]) -> dict[str, Action]
+
+class CbsPlanner:                          # 离线
+    def plan(self, grid, starts, goals, max_expansions=10000) -> dict[str, list[Cell]] | Exhausted
+```
+
+- **CBS 封装**：调用 Lab 8 原版 `CBS`（高层不改），传入 `grid.to_lab8_costmap()`、`min_separation_m=0.34`。低层传一个包装函数：在 Lab 8 `space_time_a_star` 的基础上加入**边级封锁**。测试要求：在当前地图上（无封锁边），包装后的结果与原版逐字相同。
+- **平局打破**：`tie_break_key(states, joint)` 放在 `validity.py`，规则放行与 DQN 共用（SPEC §5.3）。
+
+### 3.8 场景与日志格式
+
+**场景**（`marl_swap/data/*.json`，一个文件一个子集）：
+
+```json
+{"id": "S2-0042", "subset": "S2", "seed": 182,
+ "starts": {"A": [i, j], "B": [i, j], "C": [i, j]},
+ "goals":  {"A": [i, j], ...},
+ "yaw_deg": {"A": 90, ...},
+ "delays": [{"robot": "B", "trigger_step": 7, "delta_k": 5}],
+ "witness": {"source": "cbs-200k", "makespan": 31} }
+```
+
+**日志**（每个回合一个 JSON，放 `results/challenge2/<run_id>/`）：
+
+```json
+{"meta": {"method": "cbs_adg", "scenario": "S2-0042", "variant": "delay",
+          "map_sha256": "...", "spec_version": "1.5", "git_commit": "...",
+          "footprints_loaded": {...}},
+ "events": [{"t": 3.0, "type": "submit|defer|release|start|arrive|block|delay_on|delay_off|violation|estop|cm_intervention|adg_mismatch",
+             "robot": "B", "data": {...}}],
+ "metrics": {"success": true, "failure": null,
+             "makespan_nominal": 31, "makespan_exec": 36, "soc_nominal": 80, "soc_exec": 91,
+             "min_sep_m": 0.347, "min_wall_m": 0.19, "shield_interventions": 4, ...}}
+```
+
+指标字段按 SPEC §7.2 全部列出；2D 和 Gazebo 用同一结构，Gazebo 多出真值和 collision monitor 字段。
+
+### 3.9 第 0 步完成标准
+- 上述类型和函数签名以存根形式写入代码（函数体为 `raise NotImplementedError`），`import marl_swap` 成功；
+- `pytest` 能跑（此时只有类型序列化往返测试）；
+- 本节接口经你确认。
+
+---
+
+## 4. 2D 线：第 1–5 步
+
+### 第 1 步：`grid_builder` + `geometry`
+- **交付**：从 `arena_real.yaml/pgm` 构建 `ArenaGrid` 并保存 `grid_arena_real.json`；房间与门道格集合按 `arena_real.json` 墙体几何划分。
+- **测试**：
+  - 复现 SPEC §2.3：138 格、单一连通分量、205/205 边、最紧边 0.175 m、直径 31；`r_wall = 0.18` 时主连通区为 60 格；
+  - 合成旋转地图单测：同一张地图旋转 θ 后，网格格数与边数不变；
+  - 几何函数对照暴力采样（随机线段，误差 < 1e-9）。
+- **完成标准**：以上测试全部通过，`make check` 仍通过。
+
+### 第 2 步：`validity` + `executor_core` + `adg`
+- **交付**：SPEC §4.1–§4.4 的完整实现。
+- **测试**：
+  - `classify_pair` 枚举测试：偏移 $[-4,4]^2$、4 邻域加等待、排除双车等待 → **1,232 并行 / 72 排序（两方向各 36）/ 0 歧义 / 0 不可行**；
+  - `nominal_check` 与 Lab 8 `detect_conflict` 在随机路径对上结论一致；
+  - 依赖释放：可预见最近距 0.33 m 时不释放，0.34 m 时释放；
+  - 在途车剩余扫掠段的检查；全 WAIT 永远合法；
+  - ADG：构造跟车、交叉、终点停驻的小例子，检查依赖边；人为构造环，检查 `AdgCycle`；
+  - 46 步见证（旧版 96 格地图）：其路径通过 `nominal_check`，能构建无环 ADG。
+- **完成标准**：以上测试通过。
+
+### 第 3 步：`env_2d` + `baselines`
+- **交付**：
+  - `env_2d`：固定 tick 的 3 车环境，内部调用 `ExecutorCore`。无延迟时动作在 1 个 tick 内完成；同批排序的后车，若前车同 tick 完成，后车也在同一 tick 内完成（名义步数 = 执行步数）；前车被延迟时，后车一直等到依赖释放。延迟车停在触发进度处，额外占用 $\Delta k$ 个 tick。
+  - 无进展失败、超时截断、失败分类、事件日志（§3.8 格式）。
+  - `baselines`：CBS 封装 + ADG 执行；最短路规则放行。
+- **测试**：
+  - 固定动作请求驱动的"A 减速 / B 被拦 / C 推进"测试；
+  - CBS 在若干小场景上的 SoC 与 Lab 8 原版直接调用一致；
+  - 无延迟时 CBS + ADG 的执行步数等于名义步数；
+  - 规则放行在一个已知的对称僵持例子上触发无进展失败（证明该指标确实可用）。
+- **完成标准**：以上测试通过；能对单个场景输出完整日志。
+
+### 第 4 步：`benchmark`（数据集与场景 H）
+- **交付**：
+  - S1/S2/S3 各 100 组 + 验证集各 50 组，含无延迟与延迟版本、出生朝向，写入 `marl_swap/data/`；
+  - 可解见证：先用三种基线中已有的合法排程作见证，其余用 200k 扩展 CBS 求解，仍无见证的标为"未知"；
+  - 场景 H 自动搜索：枚举 B1/F1/B3/F3 内的起终格、朝向、A 的门道触发边与触发进度，只接受满足 SPEC §3.3 两条预验证条件的组合，保存参考轨迹后冻结；
+  - 训练采样器：按 SPEC §5.5 的分布采样，按哈希排除测试集、验证集和 H。
+- **测试**：同一种子生成结果逐字节相同；测试集、验证集、训练采样三者无重叠；所有样本起点两两间距 ≥ 0.34 m；H 的预验证条件在冻结数据上再验证一次。
+- **完成标准**：数据文件提交；"未知"样本数量在日志中给出。
+
+### 第 5 步：2D 基线冻结
+- **交付**：CBS + ADG 与规则放行在全部测试集（无延迟 + 延迟）上运行；生成汇总表（SPEC §7.2 / §7.3）。
+- **完成标准**：名义合法性冲突为 0；汇总 JSON 存档；记下基线代码的 git 提交号作为"冻结点"。之后对网格、合法性、执行器的任何修改都必须重跑基线。
+
+---
+
+## 5. Gazebo 线：第 G 步（与 0–5 并行）
+
+| 子步 | 内容 | 验证 |
+|---|---|---|
+| G1 | `sim.launch.py` 支持选择 world（默认仍为 `arena.world`，新增 `arena_real.world`）；`sim_inputs.NAMES` 改为从 robots 文件读取，支持 3 台车；新增 `config/three_robots_real.yaml` | 3 台车在 `arena_real.world` 中出生；默认参数下 Lab 8 Task 1 不受影响 |
+| G2 | `MAP=../7/maps/arena_real.yaml` 时 3 车 AMCL 定位就绪 | RViz 中三车位姿收敛 |
+| G3 | 双足迹移植（SPEC §6.2）：`nav.launch.py` 支持选择调参文件和非对称轮廓；`nav2.yaml` 中全局代价图改用 `planner_footprint` | 启动时打印并记录三车实际加载的三种足迹，与 SPEC §2.4 一致 |
+| G4 | `sim_assets.prepare_robot` 为每台车加 p3d 真值插件（里程计源保持编码器） | `/<robot>/ground_truth` 话题有数据，与 Gazebo 中的模型位姿一致 |
+| G5 | 限速注入：向 `/<robot>/speed_limit` 发 20% 限速并恢复 | 实测速度降到约 20%，恢复后回到正常 |
+| G6 | 单车在最紧门道边上原地转向并通过；双车依次通过；测横向跟踪误差、AMCL 误差和 $T_{\text{step}}$ | 无"collision ahead"中止；数据写入标定报告 |
+
+**原则**：所有改动保持向后兼容（默认参数下行为与原 Lab 8 相同），`make check` 和 Lab 8 Task 1 的演示命令仍可用。
+
+**完成标准**：G1–G6 全部通过，标定得到的 $T_{\text{step}}$ 回填 SPEC 的预设值。
+
+---
+
+## 6. 汇合：第 6 步 `ros2_executor` + CBS 跑通场景 H
+- **交付**：rclpy 节点。20 Hz 循环：读 TF/odom/真值 → 新鲜度检查 → `ExecutorCore.update_pose` → 到达确认 → `releasable/start` → 发 `FollowPath`（单条边）；车距监控（< 0.34 m 记违规，< 0.3048 m 急停）；限速注入；collision monitor 介入统计；日志格式与 2D 相同。
+- **测试**：先在 Gazebo 中用固定动作请求复现"A 减速 / B 被拦 / C 推进"，再用 CBS + ADG 跑场景 H。
+- **完成标准**：场景 H 的 4 项可观测条件全部满足（SPEC §3.3），三次重复都通过；然后跑 Gazebo 基线场景并**锁定执行器接口**。
+
+---
+
+## 7. 第 7 步：DQN
+- **前置**：安装 PyTorch（见 §8 的待确认事项）。
+- **交付**：88 维观测构造（含单测：维度、归一化、空闲时方向与进度置零、队友排序）；共享 MLP；Double DQN + VDN（在途车保留在求和中、平局打破、终止与截断分开）；训练脚本（SPEC §5.5 超参数，按验证集选模）；2D 评测；接入 `ros2_executor` 的 Gazebo 评测。
+- **测试**：小地图上的冒烟训练能学会两车让行；观测构造与回放内容的单测；固定种子下训练前几百步完全可复现。
+- **完成标准**：2D 与 Gazebo 的三方对比报告和图表生成。
+
+---
+
+## 8. 开工前需要你确认的事项
+
+1. **第 0 步的接口**（§3）。这是本计划中最需要你审的部分，后面的工作都建立在它上面。
+2. **PyTorch 安装**：当前环境没有安装 torch。这个 MLP 很小，CPU 就够用。若想用笔记本上的 RTX 5070 Ti，需要支持该显卡架构的 CUDA 12.8 版 wheel。建议先装 CPU 版，需要时再换。安装命令由你在自己的终端执行。
+3. **修改 Lab 8 原文件**：Gazebo 线需要改 `launch/sim.launch.py`、`launch/nav.launch.py`、`config/static/nav2.yaml`、`scripts/sim_inputs.py`、`scripts/sim_assets.py` 和 `Makefile`。我的做法是原地修改并保持默认行为不变，而不是复制一套新文件。
