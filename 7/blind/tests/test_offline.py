@@ -33,6 +33,15 @@ CFG = settings.load(CONFIG_FILE)
 TUNING = settings.load(settings.nav_tuning_path(ARENA))
 
 
+def nav_cost(distance: float) -> int:
+    """grid.inflate's 0..98 cost at this distance from a wall, for the arena's Nav2 tuning."""
+    k = settings.costmap_kwargs(TUNING)
+    if distance > k["radius"]:
+        return 0
+    raw = int(252.0 * math.exp(-k["scaling"] * (distance - k["inscribed"])))
+    return 1 + (97 * (raw - 1)) // 251
+
+
 def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
 
@@ -165,8 +174,10 @@ class SpawnTests(unittest.TestCase):
                 x, y, _ = spawn.resolve_start(mode, seed, g, t)[0]
                 self.assertGreaterEqual(spawn.clearance(g, x, y) + 1e-9, spawn.spawn_clearance(g))
                 self.assertLess(y, spawn.room_line_y(g))
-                # free on the shipped map, ~0.4 m from the rasterised walls (inscribed: 99 at 0.15 m)
-                self.assertLessEqual(SimArena.costmap.value(*SimArena.world([x, y, 0.0])[:2]), 50, (mode, seed))
+                # free on the shipped map: no more cost than at the spawn clearance less one cell
+                # (rasterised walls reach up to a cell into the free side)
+                limit = nav_cost(spawn.spawn_clearance(g) - SimArena.grid.resolution)
+                self.assertLessEqual(SimArena.costmap.value(*SimArena.world([x, y, 0.0])[:2]), limit, (mode, seed))
                 if mode == "hidden":
                     self.assertEqual(spawn.visible_signs(g, t, x, y), [], (seed, x, y))
                     for _, m, _ in SimArena.markers().values():

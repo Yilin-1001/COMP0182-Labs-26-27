@@ -2,14 +2,15 @@
 # Same keys as config/nav_tuning.yaml, sized for 0.5 m doorways and a 0.5 m room.
 # Use it on the real robot too: set ARENA=real in .env.
 
-# half-width of the square robot footprint in metres
-# a Burger is 0.178 m wide; 0.1 + 0.005 = 0.105 is its official radius. Chosen when the map's B3
-# doorway was 0.35 m (since corrected to 0.5 m): there 0.12 hit "collision ahead" and 0.15 shut it
-body_radius_m: 0.1
+# half-width of the square robot footprint in metres: the global costmap's inscribed radius
+# body_radius + body_clearance = 0.15 must cover the controller footprint below (corner 0.152 m):
+# the course A* takes the fewest steps, so its paths hug brick corners at exactly this distance,
+# and with 0.105 the footprint's corners swept into the wall when turning there ("collision ahead"
+# at the right front brick, stuck in the 0.33 m left bay). 0.5 m doorways keep a 0.2 m wide lane.
+body_radius_m: 0.14
 
 # extra clearance added to each side of the footprint in metres
-# nearly none: the doorways leave no room for more (nav.launch.py needs it above 0)
-body_clearance_m: 0.005
+body_clearance_m: 0.01
 
 # distance in metres over which obstacles add cost to the costmaps
 # 0.55 put cost on every cell of the arena; 0.35 leaves the corridor centre free
@@ -36,3 +37,9 @@ goal_position_tolerance_m: 0.08
 
 # allowed heading error at the goal in radians
 goal_heading_tolerance_rad: 0.15
+
+# the controller and collision monitor footprint: the Burger's outline (x -0.102..0.038,
+# y +-0.089 around base_footprint) plus about 0.01 m; the planner keeps the square above
+footprint_front_m: 0.05
+footprint_rear_m: 0.115
+footprint_half_width_m: 0.1

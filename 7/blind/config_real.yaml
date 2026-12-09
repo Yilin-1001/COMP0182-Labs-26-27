@@ -17,7 +17,8 @@ coverage:                                # camera-aware search
   max_incidence_deg: 50.0                # and at most this far off frontal
   fov_fraction: 0.8
   candidate_spacing: 0.15                # (scale) was 0.20
-  candidate_max_cost: 45                 # 0..98 Nav2 cost: >= ~0.31 m from walls (nav_tuning_real)
+  candidate_max_cost: 53                 # 0..98 Nav2 cost: >= ~0.30 m from walls (nav_tuning_real,
+                                         # inscribed 0.15); 45 when the inscribed radius was 0.105
   pocket_opening_radius: 0.3             # (scale) > half a door, < half the corridor; was 0.6
   pocket_wall_weight: 3.0
   unknown_weight: 0.3
@@ -56,7 +57,7 @@ room:
                                          # the stop inside a room and the robot could not get back out
   view_max_distance: 3.0
   view_max_lateral: 0.2                  # (scale) entrance stop: offset from the room axis; was 0.30
-  view_max_cost: 45
+  view_max_cost: 53                      # same ~0.30 m as candidate_max_cost
   back_clearance: 0.3                    # (scale) parking: robot centre from the back wall; was 0.45
   door_clearance: 0.25                   # (scale) parking: robot centre inside the door line; was 0.30
   side_clearance: 0.2                    # (scale) B2 is 0.5 m wide: 0.30 left no pose; was 0.30
