@@ -1,0 +1,38 @@
+# Nav2 tuning for the real-size arena (ARENA=real; make nav, make blind).
+# Same keys as config/nav_tuning.yaml, sized for 0.35-0.5 m doorways and a 0.5 m room.
+# Use it on the real robot too: set ARENA=real in .env.
+
+# half-width of the square robot footprint in metres
+# a Burger is 0.178 m wide; 0.1 + 0.005 = 0.105 is its official radius. In SIM 0.12 (0.11 + 0.01) still hit
+# "collision ahead" in the 0.35 m B3 doorway, and 0.15 (0.13 + 0.02) shut it on the costmap
+body_radius_m: 0.1
+
+# extra clearance added to each side of the footprint in metres
+# nearly none: the doorways leave no room for more (nav.launch.py needs it above 0)
+body_clearance_m: 0.005
+
+# distance in metres over which obstacles add cost to the costmaps
+# 0.55 put cost on every cell of the arena; 0.35 leaves the corridor centre free
+obstacle_cost_radius_m: 0.35
+
+# rate at which obstacle cost falls with distance; higher falls faster
+obstacle_cost_decay_factor: 4.0
+
+# distance in metres at which the controller slows near obstacles
+# keep within the obstacle cost radius
+slowdown_distance_m: 0.25
+
+# desired forward speed and velocity limit in metres per second
+max_speed_mps: 0.15
+
+# rotation speed and angular velocity limit in radians per second
+max_turn_rate_radps: 0.5
+
+# distance in metres ahead on the path used by the controller
+path_lookahead_m: 0.25
+
+# allowed position error at the goal in metres
+goal_position_tolerance_m: 0.08
+
+# allowed heading error at the goal in radians
+goal_heading_tolerance_rad: 0.15

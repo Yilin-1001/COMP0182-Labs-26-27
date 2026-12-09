@@ -1,0 +1,89 @@
+# Blind search settings for the real-size arena (ARENA=real, and the real robot).
+# Start: blind/config.yaml (the practice arena, twice as big). Values marked (scale) are
+# sized for this arena: 0.35-0.5 m doorways, a 0.5 m wide room, rooms 0.83 m deep,
+# a 0.7-1.0 m corridor. Each change says what it was in the practice file.
+
+camera:
+  image_topic: camera/video_raw          # decoded frames from `make decode`
+  camera_info_topic: camera/camera_info  # Gazebo publishes this in SIM
+  hfov_deg: 60.0                         # used only if no camera_info arrives
+  marker_side_m: null                    # null: black_square_m from the task file
+  still_linear_mps: 0.03                 # robot counts as stopped below these
+  still_angular_radps: 0.15
+  coverage_max_turn_radps: 0.6           # no coverage marks while turning faster
+
+coverage:                                # camera-aware search
+  max_range: 3.0                         # a sign counts as readable up to this range
+  max_incidence_deg: 50.0                # and at most this far off frontal
+  fov_fraction: 0.8
+  candidate_spacing: 0.15                # (scale) was 0.20
+  candidate_max_cost: 45                 # 0..98 Nav2 cost: >= ~0.31 m from walls (nav_tuning_real)
+  pocket_opening_radius: 0.3             # (scale) > half a door, < half the corridor; was 0.6
+  pocket_wall_weight: 3.0
+  unknown_weight: 0.3
+  travel_weight: 0.5
+  min_gain: 2.0                          # safety net: smallest useful view (rays)
+  room_look_min_gain: 8.0                # a room is worth a look if this much is unseen
+  room_min_area: 0.2                     # (scale) m^2; smaller pockets are not rooms; was 0.5 (B2 is 0.42)
+  room_match_radius: 0.4                 # (scale) same room across map updates; was 0.8
+  pocket_min_area: 0.05                  # (scale) m^2; smaller pockets are slivers and dropped; was 0.15
+  blacklist_radius: 0.2                  # (scale) no stop this close to one that failed; was 0.35
+  min_range: 0.25                        # walls nearer than this do not count as seen
+
+vision:                                  # which PnP observations count
+  sighted_max_distance: 4.0              # a sign is "sighted" (go and confirm it) within this range
+  sighted_max_view_deg: 75.0             # and at most this far off frontal
+  estimate_max_distance: 3.5             # observations used for the sign's position and facing
+  estimate_max_view_deg: 60.0
+  wall_facing_agree_deg: 35.0            # use the map's wall normal as facing if it agrees with PnP
+  wall_facing_radius: 0.15               # (scale) wall cells fitted for that normal; 0.25 (the default)
+                                         # reaches B2's side walls and tilts it 5.7 deg
+
+room:
+  side_cap: 0.84                         # (scale) lateral free run that means "corridor"; was 2.0
+                                         # must lie between the longest run inside a room (0.78 m, B3) and the
+                                         # shortest at a door (0.90 m, B2): re-check with the measured arena
+  near_wall_t: 0.15                      # (scale) this close to the sign is still its wall: no door line; was 0.30
+  door_sustain: 0.10                     # the side must stay open this far to be the door line
+  width_jump: 0.2                        # (scale) fallback door line: free width this much over the back; was 0.40
+  back_window: [0.1, 0.35]               # (scale) fallback: back-wall width measured here; door beyond it; was [0.2, 0.7]
+  outside_margin: 0.3                    # (scale) entrance stop: this far outside the door line; was 0.45
+  min_outside: 0.2                       # (scale) was 0.30
+  max_outside: 0.6                       # (scale) the corridor is ~0.8 m deep; was 1.00
+  max_view_angle_deg: 20.0
+  view_min_distance: 1.0                 # (scale) entrance stop: distance from the sign; was 0.8
+                                         # deeper than a room (0.83 m): with no door line found, 0.6 put
+                                         # the stop inside B3 and the robot could not get back out
+  view_max_distance: 3.0
+  view_max_lateral: 0.2                  # (scale) entrance stop: offset from the room axis; was 0.30
+  view_max_cost: 45
+  back_clearance: 0.3                    # (scale) parking: robot centre from the back wall; was 0.45
+  door_clearance: 0.25                   # (scale) parking: robot centre inside the door line; was 0.30
+  side_clearance: 0.2                    # (scale) B2 is 0.5 m wide: 0.30 left no pose; was 0.30
+  park_max_lateral: 0.1                  # (scale) parking: offset from the room axis; was 0.40
+                                         # 0.2 sent the robot diagonally through B3's 0.35 m doorway
+  park_min_from_view: 0.30               # parking: at least this far from the entrance stop
+  fallback_view_distance: 1.2            # (scale) used only when no door line is found; was 2.0
+  fallback_park_from_wall: 0.4            # (scale) was 0.8
+
+park:                                    # camera + LiDAR check of the sign before parking
+  lidar_half_width_deg: 3.0              # LiDAR beams within this of the camera bearing
+  lidar_agree_m: 0.2                     # use the LiDAR range when camera and LiDAR agree this well; was 0.30
+
+recovery:                                # getting clear of a wall before a retry
+  wall_clearance: 0.2                    # (scale) escape until the nearest LiDAR return is this far; was 0.30
+                                         # (inside B2 no point is 0.30 m from both walls)
+  touch_distance: 0.16                   # nearer than this counts as touching the wall; was 0.22
+  backup_m: 0.1                          # Nav2 BackUp distance; was 0.15
+
+mission:
+  search_timeout_s: 900
+  goal_timeout_s: 120
+  max_failed_goals: 6
+  dwell_s: 1.0                           # pause at each stop for fresh frames
+  max_confirm_attempts: 2                # per sign: trips to its entrance before giving up
+  confirm_frames: 3                      # consecutive fresh frames to accept a reading
+  confirm_timeout_s: 10
+  require_all_markers: true              # read every sign before parking
+  position_tolerance_m: 0.15             # (scale) was 0.25
+  heading_tolerance_rad: 0.35
