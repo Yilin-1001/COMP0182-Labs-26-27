@@ -64,9 +64,11 @@ def robot_launches(filename, robots, *, with_pose=True, **arguments):
     return actions
 
 
-def simulation(lab_dir, robots):
+def simulation(lab_dir, robots, world_file=""):
     """Start the shared arena, then spawn each robot at its own pose."""
-    world = lab_dir / "worlds/arena.world"
+    world = Path(world_file) if world_file else lab_dir / "worlds/arena.world"
+    if not world.is_file():
+        raise FileNotFoundError(f"No Gazebo world at {world}")
     burger_models = Path(get_package_share_directory("turtlebot3_gazebo")) / "models"
     gazebo = Path(get_package_share_directory("gazebo_ros")) / "launch/gazebo.launch.py"
     model_paths = [str(burger_models), os.environ.get("GAZEBO_MODEL_PATH", "")]
@@ -150,7 +152,7 @@ def launch_component(context):
     directory = Path(runtime.name)
     if component == "sim":
         check_master_available()
-        actions = simulation(lab_dir, robots)
+        actions = simulation(lab_dir, robots, LaunchConfiguration("world_file").perform(context))
     elif component == "localise":
         actions = localisation(robots, LaunchConfiguration("map_file").perform(context))
     elif component == "nav":
@@ -177,6 +179,10 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "robots_file", default_value="", description="Simulation robot poses in YAML"
+            ),
+            DeclareLaunchArgument(
+                "world_file", default_value="",
+                description="Gazebo world; empty selects the Lab 8 arena (worlds/arena.world)",
             ),
             DeclareLaunchArgument(
                 "component", choices=["sim", "localise", "nav", "rviz"]

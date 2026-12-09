@@ -275,7 +275,7 @@ class CbsPlanner:                          # 离线
 
 | 子步 | 内容 | 验证 |
 |---|---|---|
-| G1 | `sim.launch.py` 支持选择 world（默认仍为 `arena.world`，新增 `arena_real.world`）；`sim_inputs.NAMES` 改为从 robots 文件读取，支持 3 台车；新增 `config/three_robots_real.yaml` | 3 台车在 `arena_real.world` 中出生；默认参数下 Lab 8 Task 1 不受影响 |
+| G1 | `navigation.launch.py` 增加 `world_file` 参数（默认仍为 `worlds/arena.world`）；Makefile 增加 `ARENA=real` 快捷方式（同时选定 Lab 7 的 `arena_real.world`、`arena_real.yaml` 和 `config/three_robots_real.yaml`）。Lab 8 已有的 `robots_file` 机制本身支持任意台数，`sim_inputs.NAMES` 只服务于 Task 1 演示和 `dispatch.py`，无需改动 | `make sim ARENA=real` 时 3 台车在 `arena_real.world` 中出生；默认参数下 Lab 8 Task 1 不受影响 |
 | G2 | `MAP=../7/maps/arena_real.yaml` 时 3 车 AMCL 定位就绪 | RViz 中三车位姿收敛 |
 | G3 | 双足迹移植（SPEC §6.2）：`nav.launch.py` 支持选择调参文件和非对称轮廓；`nav2.yaml` 中全局代价图改用 `planner_footprint` | 启动时打印并记录三车实际加载的三种足迹，与 SPEC §2.4 一致 |
 | G4 | `sim_assets.prepare_robot` 为每台车加 p3d 真值插件（里程计源保持编码器） | `/<robot>/ground_truth` 话题有数据，与 Gazebo 中的模型位姿一致 |
@@ -307,4 +307,4 @@ class CbsPlanner:                          # 离线
 
 1. **第 0 步的接口**（§3）：已接受。
 2. **PyTorch**：使用 GPU 版，安装在虚拟环境 `~/.venvs/marl_swap` 中（见 §2）。
-3. **修改 Lab 8 原文件**：Gazebo 线原地修改 `launch/sim.launch.py`、`launch/nav.launch.py`、`config/static/nav2.yaml`、`scripts/sim_inputs.py`、`scripts/sim_assets.py` 和 `Makefile`，并保持默认行为不变。
+3. **修改 Lab 8 原文件**：Gazebo 线原地修改 Lab 8 的启动文件（实际为 `launch/navigation.launch.py`、`launch/nav.launch.py`）、`config/static/nav2.yaml`、`scripts/sim_assets.py` 和 `Makefile`，并保持默认行为不变。

@@ -4,8 +4,16 @@ RUFF ?= ruff
 ENV_FILE ?= .env
 -include $(ENV_FILE)
 
+# ARENA=real: the real-size arena of Lab 7 with three robots (Challenge 2, docs/PLAN.md)
+ARENA ?= lab8
+ifeq ($(ARENA),real)
+ROBOTS ?= config/three_robots_real.yaml
+MAP ?= ../7/maps/arena_real.yaml
+WORLD ?= ../7/worlds/arena_real.world
+endif
 ROBOTS ?=
 MAP ?= maps/arena.yaml
+WORLD ?=
 CASE ?= config/endpoints.yaml
 RESULTS ?= results
 SCHEDULE ?= $(RESULTS)/schedule.json
@@ -97,7 +105,8 @@ sim rviz: mast-head require-overlay
 	@$(ROS_OVERLAY) exec ros2 launch ./launch/navigation.launch.py \
 	  "component:=$@" \
 	  "map_file:=$(abspath $(MAP))" "gui:=$(GUI)" "camera:=$(CAMERA)" \
-	  "use_sim_time:=$(USE_SIM_TIME)" $(SIM_ARGS)
+	  "use_sim_time:=$(USE_SIM_TIME)" $(SIM_ARGS) \
+	  $(if $(WORLD),"world_file:=$(abspath $(WORLD))")
 
 localise: mast-head require-sim
 	@$(ROS_BASE) exec ros2 launch ./launch/navigation.launch.py \
