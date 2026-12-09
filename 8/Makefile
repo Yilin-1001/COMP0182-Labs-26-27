@@ -8,12 +8,16 @@ ENV_FILE ?= .env
 ARENA ?= lab8
 ifeq ($(ARENA),real)
 ROBOTS ?= config/three_robots_real.yaml
-MAP ?= ../7/maps/arena_real.yaml
+MAP ?= maps/arena_real_1cm.yaml
 WORLD ?= ../7/worlds/arena_real.world
+NAV_TUNING ?= config/nav_tuning_swap.yaml
+STAGGER ?= 8
 endif
 ROBOTS ?=
 MAP ?= maps/arena.yaml
 WORLD ?=
+NAV_TUNING ?=
+STAGGER ?= 0
 CASE ?= config/endpoints.yaml
 RESULTS ?= results
 SCHEDULE ?= $(RESULTS)/schedule.json
@@ -110,11 +114,13 @@ sim rviz: mast-head require-overlay
 
 localise: mast-head require-sim
 	@$(ROS_BASE) exec ros2 launch ./launch/navigation.launch.py \
-	  "component:=localise" "map_file:=$(abspath $(MAP))" $(SIM_ARGS)
+	  "component:=localise" "map_file:=$(abspath $(MAP))" $(SIM_ARGS) \
+	  "robot_stagger_s:=$(STAGGER)"
 
 nav: mast-head require-sim require-overlay
 	@$(ROS_OVERLAY) exec ros2 launch ./launch/navigation.launch.py \
-	  "component:=nav" $(SIM_ARGS)
+	  "component:=nav" $(SIM_ARGS) "robot_stagger_s:=$(STAGGER)" \
+	  $(if $(NAV_TUNING),"tuning_file:=$(abspath $(NAV_TUNING))")
 
 run: mast-head require-sim
 	@$(ROS_BASE) exec python3 scripts/dispatch.py --demo "$(DEMO)"

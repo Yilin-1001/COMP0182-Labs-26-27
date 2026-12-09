@@ -23,17 +23,31 @@ def _nodes(context):
         raise ValueError("robot_name must be tb_<NAME> (e.g. tb_ada)")
 
     config = Path(__file__).resolve().parents[1] / "config"
-    tuning = yaml.safe_load((config / "nav_tuning.yaml").read_text())
+    # empty: config/nav_tuning.yaml; ARENA=real passes Lab 7's nav_tuning_real.yaml
+    override = context.launch_configurations.get("tuning_file", "").strip()
+    tuning_file = Path(override).expanduser().resolve() if override else config / "nav_tuning.yaml"
+    tuning = yaml.safe_load(tuning_file.read_text())
     if not isinstance(tuning, dict) or any(
         type(value) not in (int, float) or not math.isfinite(value) or value <= 0
         for value in tuning.values()
     ):
-        raise ValueError("config/nav_tuning.yaml must contain positive finite numbers")
+        raise ValueError(f"{tuning_file.name} must contain positive finite numbers")
+    print(f"[nav.launch] {name}: Nav2 tuning {tuning_file}", flush=True)
 
     radius = tuning["body_radius_m"] + tuning["body_clearance_m"]
-    footprint = json.dumps(
+    square = json.dumps(
         [[radius, radius], [radius, -radius], [-radius, -radius], [-radius, radius]]
     )
+    # optional: the robot's outline for the controller and collision monitor; the global
+    # costmap keeps the square, so the planner still keeps its centre `radius` from walls
+    outline = ("footprint_front_m", "footprint_rear_m", "footprint_half_width_m")
+    if any(key in tuning for key in outline):
+        if not all(key in tuning for key in outline):
+            raise ValueError(f"{tuning_file.name}: give all of {', '.join(outline)} or none")
+        front, rear, half = (tuning[key] for key in outline)
+        footprint = json.dumps([[front, half], [front, -half], [-rear, -half], [-rear, half]])
+    else:
+        footprint = square
     use_sim_time = ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool)
     params = [
         ParameterFile(str(config / "static/nav2.yaml"), allow_substs=True),
@@ -52,6 +66,7 @@ def _nodes(context):
         SetLaunchConfiguration("agent_name", name),
         SetLaunchConfiguration("lab_config_dir", str(config / "static")),
         SetLaunchConfiguration("collision_footprint", footprint),
+        SetLaunchConfiguration("planner_footprint", square),
     ]
     actions.extend(SetLaunchConfiguration(key, str(value)) for key, value in tuning.items())
     actions.append(
@@ -110,6 +125,9 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "use_sim_time", default_value="true", choices=["true", "false"]
+            ),
+            DeclareLaunchArgument(
+                "tuning_file", default_value="", description="Nav2 tuning YAML (empty: config/nav_tuning.yaml)"
             ),
             OpaqueFunction(function=_nodes),
         ]

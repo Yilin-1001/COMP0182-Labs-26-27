@@ -18,6 +18,7 @@ from launch.actions import (
     OpaqueFunction,
     RegisterEventHandler,
     SetEnvironmentVariable,
+    TimerAction,
 )
 from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -53,14 +54,18 @@ def include(path, **arguments):
     )
 
 
-def robot_launches(filename, robots, *, with_pose=True, **arguments):
-    """Launch one instance per namespace. Spawning and AMCL also need the pose."""
+def robot_launches(filename, robots, *, with_pose=True, stagger_s=0.0, **arguments):
+    """Launch one instance per namespace. Spawning and AMCL also need the pose.
+
+    stagger_s > 0 starts each robot that many seconds after the previous one, so that
+    their lifecycle bringups do not all run through DDS discovery at the same moment.
+    """
     launch_file = Path(__file__).with_name(filename)
     actions = []
-    for name, (x, y, yaw) in robots.items():
+    for index, (name, (x, y, yaw)) in enumerate(robots.items()):
         pose = {"x": str(x), "y": str(y), "yaw": str(yaw)} if with_pose else {}
-        robot = include(launch_file, robot_name=name, **pose, **arguments)
-        actions.append(GroupAction(actions=[robot]))
+        robot = GroupAction(actions=[include(launch_file, robot_name=name, **pose, **arguments)])
+        actions.append(TimerAction(period=index * stagger_s, actions=[robot]) if index and stagger_s else robot)
     return actions
 
 
@@ -79,7 +84,7 @@ def simulation(lab_dir, robots, world_file=""):
     ]
 
 
-def localisation(robots, map_file):
+def localisation(robots, map_file, stagger_s=0.0):
     """Publish the arena map once and localise each robot against it."""
     stop_session = run_path(str(Path(__file__).with_name("amcl.launch.py")))["_stop_session"]
     return [
@@ -109,7 +114,7 @@ def localisation(robots, map_file):
             output="screen",
             on_exit=stop_session,
         ),
-        *robot_launches("localise_robot.launch.py", robots),
+        *robot_launches("localise_robot.launch.py", robots, stagger_s=stagger_s),
     ]
 
 
@@ -139,6 +144,9 @@ def launch_component(context):
     from sim_routes import initial_poses
 
     component = LaunchConfiguration("component").perform(context)
+    stagger_s = float(LaunchConfiguration("robot_stagger_s").perform(context) or 0.0)
+    if not (math.isfinite(stagger_s) and stagger_s >= 0):
+        raise ValueError("robot_stagger_s must be a finite number of seconds >= 0")
     robots_file = LaunchConfiguration("robots_file").perform(context)
     if robots_file:
         robots = robot_poses(robots_file)
@@ -154,9 +162,12 @@ def launch_component(context):
         check_master_available()
         actions = simulation(lab_dir, robots, LaunchConfiguration("world_file").perform(context))
     elif component == "localise":
-        actions = localisation(robots, LaunchConfiguration("map_file").perform(context))
+        actions = localisation(robots, LaunchConfiguration("map_file").perform(context), stagger_s)
     elif component == "nav":
-        actions = robot_launches("navigate_robot.launch.py", robots, with_pose=False)
+        actions = robot_launches(
+            "navigate_robot.launch.py", robots, with_pose=False, stagger_s=stagger_s,
+            tuning_file=LaunchConfiguration("tuning_file").perform(context),
+        )
     elif component == "rviz":
         camera = LaunchConfiguration("camera").perform(context) == "true"
         use_sim_time = LaunchConfiguration("use_sim_time").perform(context) == "true"
@@ -179,6 +190,14 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "robots_file", default_value="", description="Simulation robot poses in YAML"
+            ),
+            DeclareLaunchArgument(
+                "tuning_file", default_value="",
+                description="Nav2 tuning YAML; empty selects config/nav_tuning.yaml",
+            ),
+            DeclareLaunchArgument(
+                "robot_stagger_s", default_value="0",
+                description="Seconds between robots when starting localise and nav (0: all at once)",
             ),
             DeclareLaunchArgument(
                 "world_file", default_value="",

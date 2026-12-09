@@ -1,0 +1,49 @@
+# Challenge 2 (docs/SPEC.md §6.3): Lab 7's real-arena tuning (../7/config/nav_tuning_real.yaml)
+# with the goal tolerance lowered to 0.05 m, so an arrival can be confirmed within 6 cm of
+# the cell centre. Keep the other values in step with Lab 7's file.
+
+# Nav2 tuning for the real-size arena (ARENA=real; make nav, make blind).
+# Same keys as config/nav_tuning.yaml, sized for 0.5 m doorways and a 0.5 m room.
+# Use it on the real robot too: set ARENA=real in .env.
+
+# half-width of the square robot footprint in metres: the global costmap's inscribed radius
+# body_radius + body_clearance = 0.15 must cover the controller footprint below (corner 0.152 m):
+# the course A* takes the fewest steps, so its paths hug brick corners at exactly this distance,
+# and with 0.105 the footprint's corners swept into the wall when turning there ("collision ahead"
+# at the right front brick, stuck in the 0.33 m left bay). 0.5 m doorways keep a 0.2 m wide lane.
+body_radius_m: 0.14
+
+# extra clearance added to each side of the footprint in metres
+body_clearance_m: 0.01
+
+# distance in metres over which obstacles add cost to the costmaps
+# 0.55 put cost on every cell of the arena; 0.35 leaves the corridor centre free
+obstacle_cost_radius_m: 0.35
+
+# rate at which obstacle cost falls with distance; higher falls faster
+obstacle_cost_decay_factor: 4.0
+
+# distance in metres at which the controller slows near obstacles
+# keep within the obstacle cost radius
+slowdown_distance_m: 0.25
+
+# desired forward speed and velocity limit in metres per second
+max_speed_mps: 0.15
+
+# rotation speed and angular velocity limit in radians per second
+max_turn_rate_radps: 0.5
+
+# distance in metres ahead on the path used by the controller
+path_lookahead_m: 0.25
+
+# allowed position error at the goal in metres
+goal_position_tolerance_m: 0.03
+
+# allowed heading error at the goal in radians
+goal_heading_tolerance_rad: 0.15
+
+# the controller and collision monitor footprint: the Burger's outline (x -0.102..0.038,
+# y +-0.089 around base_footprint) plus about 0.01 m; the planner keeps the square above
+footprint_front_m: 0.05
+footprint_rear_m: 0.115
+footprint_half_width_m: 0.1

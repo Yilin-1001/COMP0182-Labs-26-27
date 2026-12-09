@@ -276,11 +276,16 @@ class CbsPlanner:                          # 离线
 | 子步 | 内容 | 验证 |
 |---|---|---|
 | G1 | `navigation.launch.py` 增加 `world_file` 参数（默认仍为 `worlds/arena.world`）；Makefile 增加 `ARENA=real` 快捷方式（同时选定 Lab 7 的 `arena_real.world`、`arena_real.yaml` 和 `config/three_robots_real.yaml`）。Lab 8 已有的 `robots_file` 机制本身支持任意台数，`sim_inputs.NAMES` 只服务于 Task 1 演示和 `dispatch.py`，无需改动 | `make sim ARENA=real` 时 3 台车在 `arena_real.world` 中出生；默认参数下 Lab 8 Task 1 不受影响 |
-| G2 | `MAP=../7/maps/arena_real.yaml` 时 3 车 AMCL 定位就绪 | RViz 中三车位姿收敛 |
-| G3 | 双足迹移植（SPEC §6.2）：`nav.launch.py` 支持选择调参文件和非对称轮廓；`nav2.yaml` 中全局代价图改用 `planner_footprint` | 启动时打印并记录三车实际加载的三种足迹，与 SPEC §2.4 一致 |
+| G2 | `ARENA=real` 时 3 车 AMCL 定位就绪（定位地图见 G3 结果） | 三车出生位姿与 AMCL 位姿一致 |
+| G3 | 双足迹移植（SPEC §6.2）：`nav.launch.py` 支持选择调参文件和非对称轮廓；`nav2.yaml` 中全局代价图改用 `planner_footprint` | `python3 -m marl_swap.ros_tools footprints` 读出三车实际加载的足迹与到点容差，与 SPEC §2.4 一致；`ros_tools drive` 单车逐边穿过 B1–F1 门道往返无中止 |
 | G4 | `sim_assets.prepare_robot` 为每台车加 p3d 真值插件（里程计源保持编码器） | `/<robot>/ground_truth` 话题有数据，与 Gazebo 中的模型位姿一致 |
 | G5 | 限速注入：向 `/<robot>/speed_limit` 发 20% 限速并恢复 | 实测速度降到约 20%，恢复后回到正常 |
 | G6 | 单车在最紧门道边上原地转向并通过；双车依次通过；测横向跟踪误差、AMCL 误差和 $T_{\text{step}}$ | 无"collision ahead"中止；数据写入标定报告 |
+
+**G3 结果（2026-12-09）**：
+- 三车足迹检查无问题（collision monitor 多边形发布在 odom 系，按刚体变换比较形状）。
+- 用 Lab 7 的 `5 cm` 地图时，A 停在 (8,6) 后原地掉头被 RPP 判"collision ahead"中止：AMCL 与 Gazebo 真值差约 `6 cm`，车又停在目标前约 `7 cm`。改为 `1 cm` 定位地图（`marl_swap/loc_map.py` → `maps/arena_real_1cm.yaml`）和到点容差 `0.03 m`（`config/nav_tuning_swap.yaml`）后，A 在 (6,18)↔(8,6) 往返 28 条边全部成功，单边 `4.2–11.9 s`，到点误差 ≤ `3.7 cm`，终点 AMCL 与真值差约 `2 cm`。
+- 三车 Nav2 同时启动时偶发生命周期服务应答丢失（某车卡在 Configuring/Activating）。`navigation.launch.py` 增加 `robot_stagger_s`（默认 0），`ARENA=real` 时 `STAGGER=8`，三车依次启动。
 
 **原则**：所有改动保持向后兼容（默认参数下行为与原 Lab 8 相同），`make check` 和 Lab 8 Task 1 的演示命令仍可用。
 

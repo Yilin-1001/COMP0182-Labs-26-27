@@ -1,4 +1,4 @@
-# COMP0182 Coursework Challenge 2 — 3-Robot Multi-Agent Swapping Specification (v1.5)
+# COMP0182 Coursework Challenge 2 — 3-Robot Multi-Agent Swapping Specification (v1.6)
 
 > **目标**：在接近真实物理尺度的 `arena_real` 场地中，实现 **3 台 TurtleBot3 Burger** 在共享地图下的安全、高效位置交换。工程上严格遵循 **Baseline-First（先基线、后算法）** 的对照路线：**先完整跑通并冻结 Lab 8 原版 CBS Baseline（经 ADG 执行）及最短路规则放行消融基线在 2D 与 Gazebo 中的全部结果，再在同一套网格、同一批冻结测试集、同一个统一异步执行器上开发、训练共享参数 Double DQN + VDN 算法**，形成同口径对比，为 Coursework Challenge 2 报告提供实验基础。
 >
@@ -12,6 +12,7 @@
 |---|---|---|
 | v1.4 | 2026-12-09 | 与 Gemini 讨论定稿的初版：15 cm 网格、CBS / 规则放行 / 共享 DQN+VDN 三方对照、mid-edge 延迟模型 |
 | v1.5 | 2026-12-09 | 经 Claude 与 Codex 两轮审查后修订：① 足迹数值按实读配置重写，统一以 `base_footprint` 为参考点，区分三种足迹；② 双足迹移植列为阶段 A 必做；③ CBS 经 ADG（足迹推广）执行；④ 三方共用"同步判合法、异步统一执行"的执行器，删除整门互斥锁，改为动作级占用与 ≥ 0.34 m 实测释放；⑤ 观测改为 88 维，在途车保留在 VDN 求和中；⑥ 新增独立核心场景 H（M1 自动搜索并冻结）；⑦ 新增验证集、可解性见证、无进展失败、截断处理；⑧ 删除 S1-Fixed；⑨ 测试集、超时、延迟、车距、统计等给出首轮预设值；⑩ 实机相关内容推迟到阶段 C |
+| v1.6 | 2026-12-09 | G3 实测后修订：① AMCL 与代价图改用同一砖块布局按 `1 cm` 渲染的定位地图 `8/maps/arena_real_1cm.yaml`（Lab 7 的 `5 cm` 地图按"像素与砖块重叠即占据"栅格化，墙面最多外移一个像素，AMCL 因此偏差约 `4–6 cm`，超过最紧边 `2.3 cm` 余量）；`arena_grid` 仍由 `5 cm` 地图生成（膨胀后的墙使间隙偏保守）；② Nav2 调参改用 `8/config/nav_tuning_swap.yaml`（Lab 7 实机调参，仅 `xy_goal_tolerance` 改为 `0.03 m`，原 `0.05 m` 时车从后方接近总停在目标前约 `5 cm`） |
 
 ---
 
@@ -289,7 +290,7 @@ flowchart LR
 ## 6. 统一 ROS 2 / Nav2 执行器与 Sim2Real 规范
 
 ### 6.1 架构与 Lab 8 改造项（阶段 A 必做）
-- 在 `arena_real.world` 中仿真 3 台车（`tb_lab8_a/b/c`），加载 [arena_real.yaml](../../7/maps/arena_real.yaml) 与 [nav_tuning_real.yaml](../../7/config/nav_tuning_real.yaml)。
+- 在 `arena_real.world` 中仿真 3 台车（`tb_lab8_a/b/c`）。AMCL 与代价图加载 `1 cm` 定位地图 [arena_real_1cm.yaml](../maps/arena_real_1cm.yaml)（由 `marl_swap/loc_map.py` 从同一 [arena_real.json](../../7/config/static/arena_real.json) 生成），`arena_grid` 仍由 [arena_real.yaml](../../7/maps/arena_real.yaml) 生成；Nav2 调参用 [nav_tuning_swap.yaml](../config/nav_tuning_swap.yaml)（即 Lab 7 的 [nav_tuning_real.yaml](../../7/config/nav_tuning_real.yaml) 改到点容差）。以上由 `make ... ARENA=real` 一并选定。
 - **Lab 8 现有限制及改造**：
   - [sim.launch.py](../launch/sim.launch.py) 写死了 `worlds/arena.world`，需要支持 `arena_real.world`；
   - [dispatch.py](../scripts/dispatch.py) 写死了 A、B 两台车，需要推广到 3 台；
@@ -311,7 +312,7 @@ flowchart LR
 
 ### 6.3 反馈、到达与释放判据
 1. **新鲜反馈**：持续监控三车的 `map -> <robot>/base_footprint` TF 与 `/<robot>/odom`。odom 超过 0.5 s、TF 超过 1.0 s（仿真时间）没有更新，即取消全部目标并停车。批准存在冲突可能的动作前，还要检查当前位姿的时间戳年龄和实际净空。
-2. **到达判据**：Nav2 `xy_goal_tolerance` 设为 `0.05 m`。`FollowPath` 返回 `SUCCEEDED` 只是完成信号之一，还必须由新鲜 TF 确认 `base_footprint` 距目标格心 `≤ 0.06 m` 且落在目标格内，该动作才算完成。不满足则重发一次目标，仍不满足则报错停车。
+2. **到达判据**：Nav2 `xy_goal_tolerance` 设为 `0.03 m`（G3 实测：`0.05 m` 时车总停在目标前约 `5 cm`）。`FollowPath` 返回 `SUCCEEDED` 只是完成信号之一，还必须由新鲜 TF 确认 `base_footprint` 距目标格心 `≤ 0.06 m` 且落在目标格内，该动作才算完成。不满足则重发一次目标，仍不满足则报错停车。
 3. **依赖释放**：按 §4.2 第 4 条，以实测可预见最近中心距 `≥ 0.34 m` 为准。
 4. **车距监控（20 Hz，三对全查）**：
    - 实测中心距 `< 0.34 m`：记为**净距违规**，回合不能计为安全成功，但不停车；

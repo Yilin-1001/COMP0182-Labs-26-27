@@ -56,6 +56,7 @@ def navigate_robot(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("robot_name", description="Robot namespace, e.g. tb_ada"),
+        DeclareLaunchArgument("tuning_file", default_value="", description="Nav2 tuning YAML"),
         SetLaunchConfiguration("use_sim_time", "true"),
         OpaqueFunction(function=navigate_robot),
     ])
