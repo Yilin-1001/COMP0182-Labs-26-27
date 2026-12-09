@@ -44,7 +44,9 @@ flowchart LR
 
 ## 3. 第 0 步：接口与类型（先定下来）
 
-### 3.1 基本类型（`marl_swap/types.py`）
+### 3.1 基本类型（`marl_swap/model.py`；事件日志在 `marl_swap/eventlog.py`）
+
+> 不命名为 `types.py`，以免在某些运行方式下遮蔽 Lab 8 代码所用的标准库 `types` 模块。
 
 ```python
 Cell = tuple[int, int]                       # 与 exercises.supplied.grid.Cell 一致

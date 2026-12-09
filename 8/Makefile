@@ -28,7 +28,7 @@ ROS_BASE := source /opt/ros/humble/setup.bash && \
 ROS_OVERLAY := $(ROS_BASE) source ros2_ws/install/setup.bash &&
 .DEFAULT_GOAL := help
 .PHONY: require-domain help mast-head setup build sim localise nav rviz run require-sim \
-  require-overlay baseline branches check plan test-a-star-time test-cbs
+  require-overlay baseline branches check plan test-a-star-time test-cbs swap-test
 
 COLOUR_RESET := \033[0m
 COLOUR_CYAN := \033[36m
@@ -153,6 +153,9 @@ check: PART ?= all
 check: ## Run tests (PART=all, space_time, detect, split, conflicts or cbs). Include footprint tests with TEST_CLEARANCE=1 make check
 	$(if $(TEST_$(PART)),,$(error Unknown test selection PART=$(PART)))
 	@TASK2_PLANNER=exercises $(PYTHON) -m unittest $(TEST_$(PART)) -f
+
+swap-test: ## Challenge 2: run the marl_swap tests (offline; docs/PLAN.md)
+	@$(PYTHON) -m pytest marl_swap/tests -q
 
 branches: PART ?= conflicts
 branches: ## View the first point-robot conflict and its alternatives (PART=detect, split or conflicts)
