@@ -194,9 +194,16 @@ class CameraCoverage:
         s = self.settings
         reachable = reachable_mask(costmap, *robot_xy)
         k = max(1, int(round(s.candidate_spacing / costmap.resolution)))
-        mask = reachable & (costmap.data >= 0) & (costmap.data <= s.candidate_max_cost)
+        known = reachable & (costmap.data >= 0)
+        mask = known & (costmap.data <= s.candidate_max_cost)
+        safe = known & (costmap.data < 99)
+        if not mask.any() and safe.any():
+            # a cramped start (a bay narrower than the stop clearance): use its roomiest cells
+            mask = safe & (costmap.data <= int(costmap.data[safe].min()) + 10)
         sub = np.zeros_like(mask)
         sub[::k, ::k] = True
+        if not (mask & sub).any():
+            sub[:] = True
         cy, cx = np.nonzero(mask & sub)
         if not len(cx):
             return np.empty(0), np.empty(0)
