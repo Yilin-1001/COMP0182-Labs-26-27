@@ -1,7 +1,7 @@
 -include .env
 
 # record caller origins before assigning defaults
-$(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL CAMERA_TOPIC START SEED BLIND_CONFIG,\
+$(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL CAMERA_TOPIC START SEED BLIND_CONFIG NAV_TUNING,\
   $(eval ENV_ORIGIN_$(name) := $(origin $(name))))
 
 ##@ Variables
@@ -29,6 +29,8 @@ export START ?= A
 export SEED ?=
 ## Blind-search settings file (empty: blind/config.yaml, or blind/config_real.yaml for ARENA=real)
 export BLIND_CONFIG ?=
+## Nav2 tuning file (empty: config/nav_tuning.yaml, or config/nav_tuning_real.yaml for ARENA=real)
+export NAV_TUNING ?=
 
 # make settings
 SHELL := /bin/bash
@@ -36,7 +38,7 @@ SHELL := /bin/bash
 
 # configuration: .env, shell, defaults
 DEFAULT_VARS := USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL START
-CONFIG_VARS := ROBOT_NAME ROS_DOMAIN_ID $(DEFAULT_VARS) CAMERA_TOPIC SEED BLIND_CONFIG
+CONFIG_VARS := ROBOT_NAME ROS_DOMAIN_ID $(DEFAULT_VARS) CAMERA_TOPIC SEED BLIND_CONFIG NAV_TUNING
 
 # mast-head
 COLOUR_RESET  := \033[0m

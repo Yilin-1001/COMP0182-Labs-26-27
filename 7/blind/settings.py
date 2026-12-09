@@ -5,6 +5,7 @@ exercises the same values as `make blind`.
 """
 
 import math
+import os
 from pathlib import Path
 
 import yaml
@@ -26,6 +27,10 @@ def config_path(arena: str, override: str = "") -> Path:
 
 
 def nav_tuning_path(arena: str) -> Path:
+    """NAV_TUNING if set (as make nav reads it), else the arena's own Nav2 tuning file."""
+    override = os.environ.get("NAV_TUNING", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
     path = NAV_TUNING.get(arena, NAV_TUNING["practice"])
     return path if path.is_file() else NAV_TUNING["practice"]
 
