@@ -1,4 +1,4 @@
-# Challenge 2 实现计划（v0.1 草案）
+# Challenge 2 实现计划（v0.2，已确认）
 
 > 配套 [SPEC.md](SPEC.md) v1.5 使用。SPEC 规定"做成什么样"，本计划规定**实现顺序、模块接口和每一步的完成标准**。
 > 第 0 步的接口一旦确认，后续步骤只按接口实现；若必须改接口，先改本文件再改代码。
@@ -31,6 +31,7 @@ flowchart LR
 ## 2. 通用约定
 
 - **位置与运行方式**：新代码放在 `8/marl_swap/` 包内，从 `8/` 目录运行（`python3 -m marl_swap.<module>`），直接 `import exercises.*` 复用 Lab 8 代码，不修改 `exercises/`。
+- **Python 环境**：虚拟环境 `~/.venvs/marl_swap`（以 `--system-site-packages` 创建，可直接使用 ROS 2 的 `rclpy` 和系统的 numpy、pytest），其中安装 GPU 版 PyTorch（CUDA 12.8 wheel，支持 RTX 5070 Ti）。DQN 训练与评测用 `~/.venvs/marl_swap/bin/python` 运行；其余模块用系统 `python3` 或该环境均可。
 - **测试**：`8/marl_swap/tests/`，用 pytest：`python3 -m pytest marl_swap/tests -q`。另在 Makefile 加 `swap-test` 目标；原有 `make check` 不变，且每一步完成后都要确认它仍然通过。
 - **单位与坐标**：几何计算一律用 `arena_grid` 坐标系下的**米**。格子用整数 `Cell = (i, j)`，与 Lab 8 的 `Cell` 类型相同。只有 ROS 接口层才转换到 `map` 坐标系。
 - **数据与产物**：
@@ -300,8 +301,8 @@ class CbsPlanner:                          # 离线
 
 ---
 
-## 8. 开工前需要你确认的事项
+## 8. 已确认事项（2026-12-09）
 
-1. **第 0 步的接口**（§3）。这是本计划中最需要你审的部分，后面的工作都建立在它上面。
-2. **PyTorch 安装**：当前环境没有安装 torch。这个 MLP 很小，CPU 就够用。若想用笔记本上的 RTX 5070 Ti，需要支持该显卡架构的 CUDA 12.8 版 wheel。建议先装 CPU 版，需要时再换。安装命令由你在自己的终端执行。
-3. **修改 Lab 8 原文件**：Gazebo 线需要改 `launch/sim.launch.py`、`launch/nav.launch.py`、`config/static/nav2.yaml`、`scripts/sim_inputs.py`、`scripts/sim_assets.py` 和 `Makefile`。我的做法是原地修改并保持默认行为不变，而不是复制一套新文件。
+1. **第 0 步的接口**（§3）：已接受。
+2. **PyTorch**：使用 GPU 版，安装在虚拟环境 `~/.venvs/marl_swap` 中（见 §2）。
+3. **修改 Lab 8 原文件**：Gazebo 线原地修改 `launch/sim.launch.py`、`launch/nav.launch.py`、`config/static/nav2.yaml`、`scripts/sim_inputs.py`、`scripts/sim_assets.py` 和 `Makefile`，并保持默认行为不变。
