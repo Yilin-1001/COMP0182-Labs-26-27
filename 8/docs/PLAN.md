@@ -243,6 +243,7 @@ class CbsPlanner:                          # 离线
   - ADG：构造跟车、交叉、终点停驻的小例子，检查依赖边；人为构造环，检查 `AdgCycle`；
   - 46 步见证（旧版 96 格地图）：其路径通过 `nominal_check`，能构建无环 ADG。
 - **完成标准**：以上测试通过。
+- **结果（2026-12-09）**：`make swap-test` 63 项通过。另加两项性质测试：① 随机异步执行：从 `valid_joint_actions` 随机选联合动作，以随机速度和停滞执行，执行器从不拒绝、实测中心距始终 ≥ 0.34 m，且确实出现了须排序的动作对；② 46 步见证和走廊/交叉小例子按 ADG 异步派发，无 ADG/执行器不一致、无违规。把释放条件或 ADG 跨车依赖去掉后，这些测试会失败。旧版地图在 `tests/fixtures/legacy_arena_real_2bfdb6a/`（取自提交 2bfdb6a，pgm 哈希与见证文件一致）。`validity` 增加 `pad_paths` / `plan_violation`，用于整条计划的名义校验（到达终点的车按停驻处理）。
 
 ### 第 3 步：`env_2d` + `baselines`
 - **交付**：
