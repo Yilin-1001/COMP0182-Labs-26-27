@@ -1,10 +1,10 @@
 # Nav2 tuning for the real-size arena (ARENA=real; make nav, make blind).
-# Same keys as config/nav_tuning.yaml, sized for 0.35-0.5 m doorways and a 0.5 m room.
+# Same keys as config/nav_tuning.yaml, sized for 0.5 m doorways and a 0.5 m room.
 # Use it on the real robot too: set ARENA=real in .env.
 
 # half-width of the square robot footprint in metres
-# a Burger is 0.178 m wide; 0.1 + 0.005 = 0.105 is its official radius. In SIM 0.12 (0.11 + 0.01) still hit
-# "collision ahead" in the 0.35 m B3 doorway, and 0.15 (0.13 + 0.02) shut it on the costmap
+# a Burger is 0.178 m wide; 0.1 + 0.005 = 0.105 is its official radius. Chosen when the map's B3
+# doorway was 0.35 m (since corrected to 0.5 m): there 0.12 hit "collision ahead" and 0.15 shut it
 body_radius_m: 0.1
 
 # extra clearance added to each side of the footprint in metres

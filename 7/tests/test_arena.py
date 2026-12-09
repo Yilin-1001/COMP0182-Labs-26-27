@@ -181,7 +181,22 @@ class RealArenaTests(unittest.TestCase):
         self.assertEqual(self.geometry["arena_size_m"], [3.18, 3.0])
         self.assertEqual(len(self.boxes), 13)
         self.assertEqual(arena_pose_to_world(self.geometry, (1.0, 2.0, 0.5)), (1.0, 2.0, 0.5))
-        self.assertEqual(self.meta["origin"], [-0.3, -0.3, 0])
+        self.assertEqual(self.meta["origin"], [-0.31, -0.3, 0])  # grid centred on x = 1.59
+
+    def test_left_and_right_mirror_each_other(self):
+        """Every wall but the near-left L return has a mirror twin about x = 1.59; so does the map."""
+        w = self.geometry["arena_size_m"][0]
+        bounds = {wall["name"]: [round(v, 6) for v in wall["bounds_m"]] for wall in self.geometry["walls"]}
+        for name, (x0, y0, x1, y1) in bounds.items():
+            if name == "left_front_return":
+                continue
+            self.assertIn([round(w - x1, 6), y0, round(w - x0, 6), y1], bounds.values(), name)
+        image = self.pixels.reshape(self.meta["height"], self.meta["width"])
+        res, oy = self.meta["resolution"], self.meta["origin"][1]
+        for row in range(self.meta["height"]):
+            y = oy + (self.meta["height"] - row - 0.5) * res
+            if not 0.85 <= y <= 1.45:  # the L return
+                self.assertTrue((image[row] == image[row, ::-1]).all(), f"row at y={y:.3f}")
 
     def test_perimeter_is_closed_and_rooms_connect(self):
         self.assertFalse(reaches_edge(self.meta, self.reachable))

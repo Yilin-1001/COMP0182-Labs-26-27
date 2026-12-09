@@ -1,6 +1,6 @@
 # Blind search settings for the real-size arena (ARENA=real, and the real robot).
 # Start: blind/config.yaml (the practice arena, twice as big). Values marked (scale) are
-# sized for this arena: 0.35-0.5 m doorways, a 0.5 m wide room, rooms 0.83 m deep,
+# sized for this arena: 0.5 m doorways, a 0.5 m wide room, rooms 0.83 m deep,
 # a 0.7-1.0 m corridor. Each change says what it was in the practice file.
 
 camera:
@@ -41,8 +41,8 @@ vision:                                  # which PnP observations count
 
 room:
   side_cap: 0.84                         # (scale) lateral free run that means "corridor"; was 2.0
-                                         # must lie between the longest run inside a room (0.78 m, B3) and the
-                                         # shortest at a door (0.90 m, B2): re-check with the measured arena
+                                         # must lie between the longest run inside a room (0.73 m, B1 and B3) and
+                                         # the shortest at a door (0.92 m, B2): re-check with the measured arena
   near_wall_t: 0.15                      # (scale) this close to the sign is still its wall: no door line; was 0.30
   door_sustain: 0.10                     # the side must stay open this far to be the door line
   width_jump: 0.2                        # (scale) fallback door line: free width this much over the back; was 0.40
@@ -53,7 +53,7 @@ room:
   max_view_angle_deg: 20.0
   view_min_distance: 1.0                 # (scale) entrance stop: distance from the sign; was 0.8
                                          # deeper than a room (0.83 m): with no door line found, 0.6 put
-                                         # the stop inside B3 and the robot could not get back out
+                                         # the stop inside a room and the robot could not get back out
   view_max_distance: 3.0
   view_max_lateral: 0.2                  # (scale) entrance stop: offset from the room axis; was 0.30
   view_max_cost: 45
@@ -61,7 +61,7 @@ room:
   door_clearance: 0.25                   # (scale) parking: robot centre inside the door line; was 0.30
   side_clearance: 0.2                    # (scale) B2 is 0.5 m wide: 0.30 left no pose; was 0.30
   park_max_lateral: 0.1                  # (scale) parking: offset from the room axis; was 0.40
-                                         # 0.2 sent the robot diagonally through B3's 0.35 m doorway
+                                         # 0.2 sent the robot diagonally through a narrow doorway
   park_min_from_view: 0.30               # parking: at least this far from the entrance stop
   fallback_view_distance: 1.2            # (scale) used only when no door line is found; was 2.0
   fallback_park_from_wall: 0.4            # (scale) was 0.8

@@ -144,10 +144,19 @@ def raster(geometry):
     w, h = geometry["arena_size_m"]
     corners = _wall_corners(geometry, (0, 0, w, h))
     xs, ys = [p[0] for p in corners], [p[1] for p in corners]
-    snap = lambda v, f: f(round(v / res, 6)) * res  # noqa: E731
-    ox, oy = round(snap(min(xs) - pad, math.floor), 9), round(snap(min(ys) - pad, math.floor), 9)
-    width = math.ceil(round((max(xs) + pad - ox) / res, 6))
-    height = math.ceil(round((max(ys) + pad - oy) / res, 6))
+    if m.get("grid_centred"):
+        # cell edges symmetric about the arena centre: a mirror-symmetric arena rasterises
+        # to a mirror-symmetric map (snapping to multiples of res would not)
+        cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+        nx = math.ceil(round((cx - min(xs) + pad) / res, 6))
+        ny = math.ceil(round((cy - min(ys) + pad) / res, 6))
+        ox, oy = round(cx - nx * res, 9), round(cy - ny * res, 9)
+        width, height = 2 * nx, 2 * ny
+    else:
+        snap = lambda v, f: f(round(v / res, 6)) * res  # noqa: E731
+        ox, oy = round(snap(min(xs) - pad, math.floor), 9), round(snap(min(ys) - pad, math.floor), 9)
+        width = math.ceil(round((max(xs) + pad - ox) / res, 6))
+        height = math.ceil(round((max(ys) + pad - oy) / res, 6))
 
     yaw = geometry["world_from_arena"]["yaw_rad"]
     axes = [(1, 0), (0, 1), (math.cos(yaw), math.sin(yaw)), (-math.sin(yaw), math.cos(yaw))]

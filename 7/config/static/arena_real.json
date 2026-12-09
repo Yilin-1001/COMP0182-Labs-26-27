@@ -9,6 +9,7 @@
       "Outer size 3.18 m x 3.00 m to the outside of the perimeter; walls are one brick thick (0.17 m) and 0.30 m high.",
       "Interior wall ends are rounded to 0.01 m; re-measure them on the real arena and rebuild with make arena ARENA=real.",
       "The arena frame is the world frame (no rotation or offset), so map, world and arena coordinates are the same.",
+      "Left and right are mirror images about x = 1.59 m except the near-left L return (as in the practice arena): the right protrusions mirror the left ones, so every doorway is 0.50 m wide.",
       "No official coursework start, B1/B2/B3 entrance or fruit assignment is encoded."
     ]
   },
@@ -30,6 +31,7 @@
   "map": {
     "resolution_m": 0.05,
     "padding_m": 0.3,
+    "grid_centred": true,
     "occupied_pixel": 0,
     "free_pixel": 254,
     "unknown_pixel": 205,
@@ -49,7 +51,7 @@
     {"name": "left_front_protrusion", "bounds_m": [0.17, 0.73, 0.67, 0.9]},
     {"name": "left_front_return", "bounds_m": [0.5, 0.9, 0.67, 1.4]},
     {"name": "left_rear_protrusion", "bounds_m": [0.17, 1.88, 0.67, 2.05]},
-    {"name": "right_front_protrusion", "bounds_m": [2.36, 1.0, 3.01, 1.17]},
-    {"name": "right_rear_protrusion", "bounds_m": [2.36, 1.88, 3.01, 2.05]}
+    {"name": "right_front_protrusion", "bounds_m": [2.51, 0.73, 3.01, 0.9]},
+    {"name": "right_rear_protrusion", "bounds_m": [2.51, 1.88, 3.01, 2.05]}
   ]
 }
