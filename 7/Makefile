@@ -117,7 +117,8 @@ mapping: ## Start RTAB-Map with AMCL stopped
 	@$(ROS_BASE) exec ros2 launch ./launch/rtab.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME"
 
 nav: ## Start Nav2 with the custom planner bridge (ARENA=real: config/nav_tuning_real.yaml)
-	@$(ROS_OVERLAY) exec ros2 launch ./launch/nav.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME" "arena:=$$ARENA"
+	@$(ROS_OVERLAY) python3 scripts/wait_for_odom_tf.py "$$ROBOT_NAME" && \
+		exec ros2 launch ./launch/nav.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME" "arena:=$$ARENA"
 
 rviz: ## Open the map and navigation view
 	@$(ROS_OVERLAY) exec ros2 launch ./launch/rviz.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME" "fixed_frame:=map"
