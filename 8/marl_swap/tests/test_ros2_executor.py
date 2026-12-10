@@ -1,0 +1,144 @@
+"""PLAN step 6: the ROS executor's Controller, driven offline by the kinematic stand-in
+for Nav2 (marl_swap.kinematic)."""
+
+import json
+import math
+from functools import lru_cache
+
+import pytest
+
+from marl_swap import ros2_executor as rx
+from marl_swap.benchmark import DATA_DIR
+from marl_swap.env_2d import scenario_from_cells
+from marl_swap.grid_builder import DEFAULT_OUT, ArenaGrid
+from marl_swap.kinematic import KinematicWorld, simulate
+from marl_swap.model import DelayEvent, Status
+
+
+
+@lru_cache(maxsize=1)
+def grid():
+    return ArenaGrid.load(DEFAULT_OUT)
+
+
+def drive(controller, world, poke=None):
+    return simulate(controller, world, poke=poke)
+
+
+def _scenario(starts, goals, delays=None):
+    return scenario_from_cells("x", starts, goals, delays)
+
+
+CASE = ({"A": (15, 10), "B": (8, 14), "C": (17, 13)}, {"A": (8, 14), "B": (17, 13), "C": (15, 10)})
+
+
+def test_cbs_adg_runs_the_plan_safely():
+    g = grid()
+    scenario = _scenario(*CASE)
+    dispatch, info = rx.make_dispatch(g, scenario, "cbs_adg")
+    c = drive(rx.Controller(g, scenario, dispatch), KinematicWorld(g, scenario))
+    m = c.metrics()
+    assert m["success"], (m, c.log.of_type("estop"))
+    assert m["min_sep_m"] >= 0.34 - 1e-6 and m["violations"] == 0 and m["contacts"] == 0
+    assert all(s.status is Status.PARKED for s in c.core.robots.values())
+    assert info["nominal_valid"] and sum(m["moves"].values()) == sum(
+        len(n) for n in dispatch.adg.by_robot.values())
+    assert not c.log.of_type("adg_mismatch")
+
+
+def test_delay_slows_the_robot_for_delta_k_steps():
+    g = grid()
+    scenario = _scenario(*CASE, [DelayEvent("B", 0, 2, 0.5)])
+    dispatch, _ = rx.make_dispatch(g, scenario, "cbs_adg")
+    c = drive(rx.Controller(g, scenario, dispatch), KinematicWorld(g, scenario))
+    on, off = c.log.of_type("delay_on"), c.log.of_type("delay_off")
+    assert len(on) == len(off) == 1 and on[0]["robot"] == "B" and on[0]["data"]["progress"] >= 0.5
+    assert off[0]["data"]["seconds"] == pytest.approx(2 * rx.T_STEP_S, abs=0.1)
+    assert on[0]["data"]["percent"] == rx.delay_percent(on[0]["data"]["progress"], 2)
+    assert c.metrics()["success"]
+
+
+def test_scenario_h_with_fixed_requests_shows_the_slow_blocked_moving_pattern():
+    g = grid()
+    scenario, paths = rx.load_scenario(DATA_DIR / "scenario_h.json")
+    dispatch, _ = rx.make_dispatch(g, scenario, "follow", paths)
+    c = drive(rx.Controller(g, scenario, dispatch), KinematicWorld(g, scenario))
+    m = c.metrics()
+    assert m["success"] and m["violations"] == 0 and m["delays_fired"] == 1, (m, c.log.of_type("estop"))
+    (on,), (off,) = c.log.of_type("delay_on"), c.log.of_type("delay_off")
+    assert on["robot"] == "A" and tuple(map(tuple, on["data"]["edge"])) == scenario.delays[0].edge
+    blocked = [e for e in c.log.of_type("block")
+               if e["robot"] == "B" and "'A'" in e["data"]["reason"] and on["t"] <= e["t"] <= off["t"]]
+    c_moves = [e for e in c.log.of_type("arrive") if e["robot"] == "C" and on["t"] <= e["t"] <= off["t"]]
+    assert blocked and c_moves
+
+
+def test_stale_pose_stops_everything():
+    g = grid()
+    scenario = _scenario(*CASE)
+    dispatch, _ = rx.make_dispatch(g, scenario, "cbs_adg")
+    world = KinematicWorld(g, scenario)
+
+    def poke(t, w):
+        w.tf_age = 2.0 if t > 8.0 else 0.0
+    c = drive(rx.Controller(g, scenario, dispatch), world, poke=poke)
+    assert c.failure == "estop" and "stale" in c.log.of_type("estop")[0]["data"]["reason"]
+    assert world.stopped
+
+
+def test_unconfirmed_arrival_is_resent_once_then_stops():
+    g = grid()
+    scenario = _scenario(*CASE)
+    dispatch, _ = rx.make_dispatch(g, scenario, "cbs_adg")
+    world = KinematicWorld(g, scenario, stop_short={"A": 0.08})
+    c = drive(rx.Controller(g, scenario, dispatch), world)
+    assert c.failure == "estop" and "not confirmed" in c.log.of_type("estop")[0]["data"]["reason"]
+
+
+def test_truth_separation_below_the_circumcircles_stops_everything():
+    g = grid()
+    scenario = _scenario(*CASE)
+    dispatch, _ = rx.make_dispatch(g, scenario, "cbs_adg")
+    world = KinematicWorld(g, scenario)
+
+    def poke(t, w):
+        if t > 3.0:
+            ax, ay = w.pose["A"]
+            w.pose["C"] = (ax + 0.30, ay)
+    c = drive(rx.Controller(g, scenario, dispatch), world, poke=poke)
+    assert c.failure == "estop" and c.violations >= 1 and c.metrics()["min_sep_m"] < rx.ESTOP_M
+
+
+def test_body_outline_wall_distance():
+    wall = [(0.0, 0.0), (1.0, 0.0), (1.0, 0.17), (0.0, 0.17)]
+    above = rx.body_outline((0.5, 0.17 + 0.089 + 0.05), 0.0)       # 5 cm above the brick
+    assert rx.polygon_distance(above, wall) == pytest.approx(0.05)
+    facing_down = rx.body_outline((0.5, 0.17 + 0.038 + 0.02), -math.pi / 2)   # front 2 cm above
+    assert rx.polygon_distance(facing_down, wall) == pytest.approx(0.02)
+    assert rx.polygon_distance(rx.body_outline((0.5, 0.1), 0.0), wall) == 0.0
+
+
+def test_spawn_file_places_robots_on_their_start_cells():
+    g = grid()
+    scenario, _ = rx.load_scenario(DATA_DIR / "scenario_h.json")
+    text = rx.spawn_yaml(g, scenario)
+    import yaml
+    robots = yaml.safe_load(text)
+    assert [r["robot_name"] for r in robots] == list(rx.ROBOTS.values())
+    for r, name in zip(robots, rx.ROBOTS):
+        assert (r["x"], r["y"]) == pytest.approx(g.to_map(g.center(scenario.starts[name])), abs=1e-4)
+        assert math.degrees(r["yaw"]) % 360 == pytest.approx(scenario.yaw_deg[name] % 360, abs=1e-3)
+
+
+def test_delay_percent_spreads_the_rest_of_the_edge_over_the_window():
+    assert rx.delay_percent(0.25, 5) == pytest.approx(100 * 0.75 * 0.15 / (5 * rx.T_STEP_S) / 0.15, abs=0.01)
+    assert rx.delay_percent(0.0, 1) == 20.0 and rx.delay_percent(0.9, 8) == 2.0
+
+
+def test_adg_holds_are_logged_once_with_the_robots_waited_for():
+    g = grid()
+    scenario = _scenario(*CASE)
+    dispatch, _ = rx.make_dispatch(g, scenario, "cbs_adg")
+    c = drive(rx.Controller(g, scenario, dispatch), KinematicWorld(g, scenario))
+    holds = [e for e in c.log.of_type("defer") if e["data"].get("by") == "adg"]
+    assert holds and all(e["data"]["leaders"] and e["robot"] not in e["data"]["leaders"] for e in holds)

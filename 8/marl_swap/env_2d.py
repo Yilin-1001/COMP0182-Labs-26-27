@@ -9,7 +9,8 @@ One tick is one logical step. Within a tick the robots move in phases:
 
 So without delays a batch, ordered pairs included, completes in one tick (nominal steps =
 executed steps). A delay (SPEC §3.2) is armed at its trigger step and fires on the
-robot's first move that starts at or after it: the robot stops at `progress` (default 0.5)
+robot's first move that starts at or after it (on `edge` only, if given): the robot stops at
+`progress` (default 0.5)
 on that edge and stays there, occupying its remaining sweep, for delta_k extra ticks.
 
 Online policies call step(joint); the CBS + ADG runner calls submit(batch) and tick().
@@ -202,6 +203,9 @@ class Env2D:
                 continue
             if d.fired_at is not None:
                 return None if d.stall_left <= 0 else d.event.progress or DEFAULT_DELAY_PROGRESS
+            edge = d.event.edge
+            if edge is not None and (state.committed.source, state.committed.target) != edge:
+                continue
             if self.t >= d.event.trigger_step and state.progress == 0.0:
                 d.fired_at, d.stall_left = self.t, d.event.delta_k
                 p = d.event.progress if d.event.progress is not None else DEFAULT_DELAY_PROGRESS

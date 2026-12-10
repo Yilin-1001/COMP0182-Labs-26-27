@@ -1,14 +1,707 @@
-"""ROS 2 node that drives three Nav2 robots through ExecutorCore (SPEC §6, PLAN step 6).
+"""ROS 2 executor: drives the three Nav2 robots through ExecutorCore (SPEC §6, PLAN step 6).
 
-rclpy is imported inside main() so that the offline package imports without ROS.
+    python3 -m marl_swap.ros2_executor spawn-file --scenario marl_swap/data/scenario_h.json \
+        --out /tmp/robots.yaml                    # spawn poses for make sim/localise ROBOTS=...
+    python3 -m marl_swap.ros2_executor run --scenario marl_swap/data/scenario_h.json \
+        --method cbs_adg|follow|rule [--no-delays] --out results/challenge2/gazebo/<run>.json
+
+`--scenario` takes scenario_h.json or a subset file with `--id`. Methods: cbs_adg (CBS plan
+dispatched through the ADG), follow (fixed requests: each idle robot asks for its next
+planned move on its own, the executor alone keeps them apart; SPEC §3.3 executor test),
+rule (the online rule policy).
+
+The Controller makes every decision from plain observations and is tested offline with a
+kinematic stand-in (tests/test_ros2_executor.py); RosIO only moves data between ROS and
+the Controller, and imports rclpy itself so that the offline package imports without ROS.
 """
 
 from __future__ import annotations
 
+import argparse
+import itertools
+import json
+import math
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
 
-def main() -> None:
-    raise NotImplementedError
+from marl_swap.adg import Adg, plan_moves
+from marl_swap.baselines import CbsPlanner, Exhausted, OnlinePolicy, RulePolicy
+from marl_swap.eventlog import EventLog
+from marl_swap.executor_core import ExecutorCore
+from marl_swap.geometry import segment_segment_distance
+from marl_swap.grid_builder import DEFAULT_OUT, LAB8, ArenaGrid
+from marl_swap.model import Action, Cell, DelayEvent, Move, RobotState, Scenario, Status
+from marl_swap.runner import SPEC_VERSION, _git_commit, _nominal
+from marl_swap.validity import plan_violation, valid_joint_actions
+
+ROBOTS = {"A": "tb_lab8_a", "B": "tb_lab8_b", "C": "tb_lab8_c"}
+ARENA_JSON = LAB8.parent / "7" / "config" / "static" / "arena_real.json"
+LOOP_HZ = 20.0
+T_STEP_S = 4.3                     # SPEC §6.5, G6 calibration
+TF_STALE_S, ODOM_STALE_S = 1.0, 0.5
+STARTUP_GRACE_S = 5.0
+ARRIVAL_RADIUS_M = 0.06            # SPEC §6.3 item 2
+ESTOP_M = 0.3048                   # two controller circumcircles touching
+SETTLE_LINEAR, SETTLE_ANGULAR, SETTLE_S = 0.01, 0.05, 1.0
+DELAY_PERCENT_RANGE = (2.0, 20.0)
+DEFAULT_DELAY_PROGRESS = 0.5       # as env_2d
+MAX_SPEED_MPS = 0.15               # nav_tuning_swap.yaml max_speed_mps
+NAV_RETRIES = 1                    # resend an edge once, then stop (SPEC §6.3 item 2)
+REQUEST_RETRY_S = 0.5
+EPISODE_LIMIT_S = 120 * T_STEP_S
+NO_PROGRESS_S = 60.0
+CM_SLOWDOWN_MPS = 0.005
+BODY = ((0.038, 0.089), (0.038, -0.089), (-0.102, -0.089), (-0.102, 0.089))   # SPEC §2.4
+
+
+def delay_percent(progress: float, delta_k: int, cell_m: float = 0.15) -> float:
+    """Speed limit that spreads the rest of the edge over delta_k x T_step, so the robot
+    stays on the edge about as long as in the 2D model (SPEC §6.5), within 2-20 %."""
+    speed = (1.0 - progress) * cell_m / (delta_k * T_STEP_S)
+    low, high = DELAY_PERCENT_RANGE
+    return round(min(high, max(low, 100.0 * speed / MAX_SPEED_MPS)), 2)
+
+
+# ------------------------------------------------------------------ geometry
+def body_outline(xy: tuple[float, float], yaw: float) -> list[tuple[float, float]]:
+    c, s = math.cos(yaw), math.sin(yaw)
+    return [(xy[0] + c * x - s * y, xy[1] + s * x + c * y) for x, y in BODY]
+
+
+def _inside(p, polygon) -> bool:
+    inside = False
+    for (x0, y0), (x1, y1) in zip(polygon, polygon[1:] + polygon[:1]):
+        if (y0 > p[1]) != (y1 > p[1]) and p[0] < x0 + (p[1] - y0) * (x1 - x0) / (y1 - y0):
+            inside = not inside
+    return inside
+
+
+def polygon_distance(a: list, b: list) -> float:
+    """Distance between two convex polygons; 0 when they touch or overlap."""
+    if _inside(a[0], b) or _inside(b[0], a):
+        return 0.0
+    edges_a, edges_b = list(zip(a, a[1:] + a[:1])), list(zip(b, b[1:] + b[:1]))
+    return min(segment_segment_distance(p, q, r, s) for (p, q), (r, s) in itertools.product(edges_a, edges_b))
+
+
+def load_walls(path: Path = ARENA_JSON) -> list[list[tuple[float, float]]]:
+    """Wall rectangles in the map frame (arena = world = map, SPEC §2.1)."""
+    walls = []
+    for wall in json.loads(path.read_text())["walls"]:
+        x0, y0, x1, y1 = wall["bounds_m"]
+        walls.append([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+    return walls
+
+
+# ------------------------------------------------------------------ interfaces
+@dataclass
+class Observation:
+    """One robot at one loop step. Poses are in the map frame."""
+    pose_xy: tuple[float, float] | None      # AMCL / TF: what the controller uses
+    pose_age: float                          # seconds since the TF stamp
+    odom_age: float                          # seconds since the last odom message
+    truth_xy: tuple[float, float] | None = None   # ground truth: evaluation only
+    truth_yaw: float = 0.0
+    linear: float = 0.0
+    angular: float = 0.0
+    nav: str | None = None                   # result of the latest FollowPath goal, reported once
+    cm_active: bool = False                  # collision monitor output below its input
+
+
+@dataclass(frozen=True)
+class Command:
+    kind: str                                # "follow", "speed_limit", "cancel_all"
+    robot: str | None = None
+    move: Move | None = None
+    percent: float | None = None
+
+
+class AdgDispatch:
+    """CBS + ADG: submit the ADG's dispatchable moves of idle robots as one batch."""
+
+    method = "cbs_adg"
+
+    def __init__(self, grid: ArenaGrid, paths: dict[str, list[Cell]]):
+        self.adg = Adg.from_paths(grid, paths)
+        self.done, self.running, self.pending, self.held = set(), {}, {}, set()
+
+    def requests(self, ctrl: Controller) -> list[dict[str, Move]]:
+        free = {n for n, s in ctrl.core.robots.items() if s.status is Status.IDLE and n not in self.running}
+        self.pending = {n.robot: n for n in self.adg.dispatchable(self.done, free)}
+        for robot in sorted(free - set(self.pending)):          # log each ADG hold once
+            node = next((n for n in self.adg.by_robot.get(robot, ()) if n not in self.done), None)
+            if node is not None and node not in self.held:
+                self.held.add(node)
+                waiting = sorted({p.robot for p in self.adg.predecessors[node] - self.done} - {robot})
+                ctrl.log.add(round(ctrl.elapsed, 3), "defer", robot, by="adg", leaders=waiting,
+                             source=list(node.move.source), target=list(node.move.target))
+        return [{r: n.move for r, n in self.pending.items()}] if self.pending else []
+
+    def submitted(self, ctrl: Controller, batch: dict[str, Move], accepted: bool, reason: str | None) -> None:
+        if accepted:
+            self.running.update(self.pending)
+        else:
+            ctrl.log.add(ctrl.elapsed, "adg_mismatch", None, reason=reason)
+
+    def last_move(self, name: str) -> bool:
+        node = self.running.get(name)
+        return node is not None and node.index == len(self.adg.by_robot[name]) - 1
+
+    def arrived(self, name: str) -> None:
+        self.done.add(self.running.pop(name))
+
+
+class FollowDispatch:
+    """Fixed requests (SPEC §3.3): each idle robot asks on its own for its next planned move,
+    not before the plan's timetable (planned start step x pace_s, as the 2D reference keeps
+    the planned step) and again every REQUEST_RETRY_S while the executor blocks it."""
+
+    method = "follow"
+
+    def __init__(self, grid: ArenaGrid, paths: dict[str, list[Cell]], pace_s: float = T_STEP_S):
+        self.nodes = plan_moves(paths)
+        self.moves = {n: [node.move for node in nodes] for n, nodes in self.nodes.items()}
+        self.next = {n: 0 for n in self.moves}
+        self.retry_at = {n: 0.0 for n in self.moves}
+        self.pace_s = pace_s
+
+    def requests(self, ctrl: Controller) -> list[dict[str, Move]]:
+        out = []
+        for name in sorted(self.moves):
+            state, k = ctrl.core.robots[name], self.next[name]
+            if (state.status is Status.IDLE and k < len(self.moves[name])
+                    and ctrl.elapsed >= max(self.retry_at[name], (self.nodes[name][k].step - 1) * self.pace_s)):
+                out.append({name: self.moves[name][k]})
+        return out
+
+    def submitted(self, ctrl: Controller, batch: dict[str, Move], accepted: bool, reason: str | None) -> None:
+        (name,) = batch
+        if accepted:
+            self.next[name] += 1
+        else:
+            self.retry_at[name] = ctrl.elapsed + REQUEST_RETRY_S
+
+    def last_move(self, name: str) -> bool:
+        return self.next[name] == len(self.moves[name])
+
+    def arrived(self, name: str) -> None:
+        pass
+
+
+class OnlineDispatch:
+    """An online policy (rule, DQN) choosing a joint action from A_valid whenever a robot
+    is idle; an all-wait choice is reconsidered after REQUEST_RETRY_S."""
+
+    def __init__(self, grid: ArenaGrid, policy: OnlinePolicy, method: str):
+        self.grid, self.policy, self.method = grid, policy, method
+        self.retry_at, self.decision_ms, self.shielded = 0.0, [], 0
+
+    def requests(self, ctrl: Controller) -> list[dict[str, Move]]:
+        states = ctrl.core.robots
+        if ctrl.elapsed < self.retry_at or not any(s.status is Status.IDLE for s in states.values()):
+            return []
+        valid = valid_joint_actions(self.grid, states)
+        started = time.perf_counter()
+        joint = self.policy.decide(self.grid, states, valid)
+        self.decision_ms.append((time.perf_counter() - started) * 1000)
+        preferred = getattr(self.policy, "preferred_unmasked", None)
+        if preferred is not None and preferred(self.grid, states) not in valid:
+            self.shielded += 1
+        batch = {n: Move(s.cell, joint[n].apply(s.cell)) for n, s in states.items()
+                 if s.status is Status.IDLE and joint[n] is not Action.WAIT}
+        if not batch:
+            self.retry_at = ctrl.elapsed + REQUEST_RETRY_S
+        return [batch] if batch else []
+
+    def submitted(self, ctrl: Controller, batch, accepted: bool, reason: str | None) -> None:
+        if not accepted:
+            raise RuntimeError(f"online policy chose outside A_valid: {reason}")
+
+    def last_move(self, name: str) -> bool:
+        return False
+
+    def arrived(self, name: str) -> None:
+        pass
+
+
+@dataclass
+class _Delay:
+    event: DelayEvent
+    on_at: float | None = None
+    off_at: float | None = None
+
+
+@dataclass
+class _Robot:
+    move_started: float = 0.0
+    resends: int = 0
+    arrival: float | None = None          # time of the final arrival at the goal
+    moves: int = 0
+    cm_since: float | None = None
+    cm_count: int = 0
+    cm_seconds: float = 0.0
+    in_contact: bool = False
+
+
+# ------------------------------------------------------------------ controller
+class Controller:
+    """All execution decisions (SPEC §6.3-§6.6). step() takes observations, returns commands."""
+
+    def __init__(self, grid: ArenaGrid, scenario: Scenario, dispatch, use_delays: bool = True,
+                 walls: list | None = None, log: EventLog | None = None):
+        self.grid, self.scenario, self.dispatch = grid, scenario, dispatch
+        self.walls = load_walls() if walls is None else walls
+        self.log = log or EventLog()
+        self.t0: float | None = None
+        self.elapsed = 0.0
+        robots = {n: RobotState(n, tuple(scenario.starts[n]), tuple(scenario.goals[n]),
+                                pose_xy=grid.center(scenario.starts[n])) for n in ROBOTS}
+        self.core = ExecutorCore(grid, robots, self.log, clock=lambda: round(self.elapsed, 3))
+        self.delays = [_Delay(d) for d in scenario.delays] if use_delays else []
+        self.robot = {n: _Robot() for n in ROBOTS}
+        self.done, self.failure = False, None
+        self.min_sep_m, self.min_wall_m = math.inf, math.inf
+        self.violations, self.contacts, self.estops = 0, 0, 0
+        self._violating: set = set()
+        self._settled_since: float | None = None
+        self._last_progress, self._signature = 0.0, None
+
+    # -------------------------------------------------------------- the loop
+    def step(self, now: float, obs: dict[str, Observation]) -> list[Command]:
+        if self.done:
+            return []
+        if self.t0 is None:
+            self.t0 = now
+        self.elapsed = now - self.t0
+        commands: list[Command] = []
+        stale = [n for n, o in obs.items() if o.pose_xy is None or o.pose_age > TF_STALE_S or o.odom_age > ODOM_STALE_S]
+        if stale and self.elapsed > STARTUP_GRACE_S:
+            o = obs[stale[0]]
+            return self._estop(f"stale feedback from {stale[0]}: tf {o.pose_age:.2f} s, odom {o.odom_age:.2f} s")
+        if stale:
+            return []
+        if self._monitor(obs):
+            return self._estop(f"centre distance below {ESTOP_M} m")
+        for name, o in obs.items():
+            self.core.update_pose(name, self.grid.from_map(o.pose_xy), now)
+            self._collision_monitor(name, o.cm_active)
+        commands += self._delays()
+        for name, o in obs.items():
+            commands += self._nav_result(name, o)
+            if self.done:
+                return commands
+        for name in self.core.releasable():
+            commands.append(self._follow(name, self.core.start(name)))
+        for batch in self.dispatch.requests(self):
+            result = self.core.submit(batch)
+            self.dispatch.submitted(self, batch, result.accepted, result.reason)
+            if result.accepted:
+                commands += [self._follow(n, batch[n]) for n in result.start_now]
+        self._finish(obs)
+        return commands
+
+    def _follow(self, name: str, move: Move) -> Command:
+        r = self.robot[name]
+        r.move_started, r.resends = self.elapsed, 0
+        return Command("follow", name, move)
+
+    # -------------------------------------------------------------- arrivals
+    def _nav_result(self, name: str, o: Observation) -> list[Command]:
+        state = self.core.robots[name]
+        if o.nav is None or state.status is not Status.IN_TRANSIT:
+            return []
+        move, r = state.committed, self.robot[name]
+        target = self.grid.to_map(self.grid.center(move.target))
+        here = self.grid.from_map(o.pose_xy)
+        confirmed = (o.nav == "succeeded" and math.dist(o.pose_xy, target) <= ARRIVAL_RADIUS_M
+                     and self.grid.cell_of(here) == move.target)
+        if confirmed:
+            last = self.dispatch.last_move(name)
+            self.core.mark_arrived(name, parked=last)
+            self.dispatch.arrived(name)
+            r.moves += 1
+            r.arrival = self.elapsed if move.target == state.goal else None
+            return []
+        if r.resends < NAV_RETRIES:
+            r.resends += 1
+            return [Command("follow", name, move)]
+        detail = (f"{name} not confirmed at {move.target}: {math.dist(o.pose_xy, target):.3f} m"
+                  if o.nav == "succeeded" else f"{name} FollowPath {o.nav} on {move}")
+        return self._estop(detail)
+
+    # -------------------------------------------------------------- delays
+    def _delays(self) -> list[Command]:
+        commands = []
+        for d in self.delays:
+            name = d.event.robot
+            state = self.core.robots[name]
+            if d.on_at is None:
+                if state.status is not Status.IN_TRANSIT:
+                    continue
+                edge = (state.committed.source, state.committed.target)
+                if d.event.edge is not None and edge != tuple(d.event.edge):
+                    continue
+                if d.event.edge is None and self.robot[name].move_started < d.event.trigger_step * T_STEP_S:
+                    continue
+                at = d.event.progress if d.event.progress is not None else DEFAULT_DELAY_PROGRESS
+                if state.progress < at:
+                    continue
+                d.on_at = self.elapsed
+                percent = delay_percent(state.progress, d.event.delta_k, self.grid.meta.cell_m)
+                self.log.add(round(self.elapsed, 3), "delay_on", name, delta_k=d.event.delta_k,
+                             progress=round(state.progress, 3), edge=[list(edge[0]), list(edge[1])],
+                             percent=percent)
+                commands.append(Command("speed_limit", name, percent=percent))
+            elif d.off_at is None and self.elapsed - d.on_at >= d.event.delta_k * T_STEP_S:
+                d.off_at = self.elapsed
+                self.log.add(round(self.elapsed, 3), "delay_off", name,
+                             seconds=round(d.off_at - d.on_at, 3))
+                commands.append(Command("speed_limit", name, percent=0.0))
+        return commands
+
+    # -------------------------------------------------------------- monitoring
+    def _monitor(self, obs: dict[str, Observation]) -> bool:
+        """Ground-truth separation, contact and wall distance; True means emergency stop."""
+        truth = {n: o for n, o in obs.items() if o.truth_xy is not None}
+        outlines = {n: body_outline(o.truth_xy, o.truth_yaw) for n, o in truth.items()}
+        stop = False
+        for a, b in itertools.combinations(sorted(truth), 2):
+            d = math.dist(truth[a].truth_xy, truth[b].truth_xy)
+            self.min_sep_m = min(self.min_sep_m, d)
+            if d < self.grid.meta.min_sep - 1e-9:
+                if (a, b) not in self._violating:
+                    self._violating.add((a, b))
+                    self.violations += 1
+                    self.log.add(round(self.elapsed, 3), "violation", a, other=b, distance_m=round(d, 4))
+            else:
+                self._violating.discard((a, b))
+            stop |= d < ESTOP_M
+        for name, outline in outlines.items():
+            near = [w for w in self.walls
+                    if math.dist(truth[name].truth_xy, ((w[0][0] + w[2][0]) / 2, (w[0][1] + w[2][1]) / 2)) < 0.6]
+            wall = min((polygon_distance(outline, w) for w in near), default=math.inf)
+            robots = min((polygon_distance(outline, outlines[m]) for m in outlines if m != name), default=math.inf)
+            self.min_wall_m = min(self.min_wall_m, wall)
+            touching, r = min(wall, robots) <= 0.0, self.robot[name]
+            if touching and not r.in_contact:
+                self.contacts += 1
+                self.log.add(round(self.elapsed, 3), "violation", name, contact="wall" if wall <= 0 else "robot")
+            r.in_contact = touching
+        return stop
+
+    def _collision_monitor(self, name: str, active: bool) -> None:
+        r = self.robot[name]
+        if active and r.cm_since is None:
+            r.cm_since, r.cm_count = self.elapsed, r.cm_count + 1
+            self.log.add(round(self.elapsed, 3), "cm_intervention", name, state="on")
+        elif not active and r.cm_since is not None:
+            r.cm_seconds += self.elapsed - r.cm_since
+            self.log.add(round(self.elapsed, 3), "cm_intervention", name, state="off",
+                         seconds=round(self.elapsed - r.cm_since, 3))
+            r.cm_since = None
+
+    # -------------------------------------------------------------- the end
+    def _estop(self, reason: str) -> list[Command]:
+        self.estops += 1
+        self.done, self.failure = True, "estop"
+        self.log.add(round(self.elapsed, 3), "estop", None, reason=reason)
+        return [Command("cancel_all")]
+
+    def _finish(self, obs: dict[str, Observation]) -> None:
+        states = self.core.robots
+        signature = tuple((s.cell, s.status, round(s.progress, 2)) for s in states.values())
+        if signature != self._signature:
+            self._signature, self._last_progress = signature, self.elapsed
+        home = all(s.cell == s.goal and s.status in (Status.IDLE, Status.PARKED) for s in states.values())
+        still = all(abs(o.linear) < SETTLE_LINEAR and abs(o.angular) < SETTLE_ANGULAR for o in obs.values())
+        if home and still:
+            if self._settled_since is None:
+                self._settled_since = self.elapsed
+            if self.elapsed - self._settled_since >= SETTLE_S:
+                self.done = True
+                if self.violations or self.contacts:
+                    self.failure = "safety_violation"
+            return
+        self._settled_since = None
+        if self.elapsed - self._last_progress >= NO_PROGRESS_S:
+            self.done, self.failure = True, "no_progress"
+            self.log.add(round(self.elapsed, 3), "no_progress", None, seconds=NO_PROGRESS_S)
+        elif self.elapsed >= EPISODE_LIMIT_S:
+            self.done, self.failure = True, "timeout"
+            self.log.add(round(self.elapsed, 3), "timeout", None, seconds=EPISODE_LIMIT_S)
+
+    def metrics(self) -> dict:
+        success = self.done and self.failure is None
+        arrivals = {n: r.arrival for n, r in self.robot.items()}
+        for r in self.robot.values():                    # close an open intervention
+            if r.cm_since is not None:
+                r.cm_seconds += self.elapsed - r.cm_since
+                r.cm_since = None
+        out = {
+            "success": success, "failure": self.failure, "completion_s": round(self.elapsed, 3),
+            "makespan_exec_s": round(max(arrivals.values()), 3) if success else None,
+            "soc_exec_s": round(sum(arrivals.values()), 3) if success else None,
+            "moves": {n: r.moves for n, r in self.robot.items()},
+            "min_sep_m": round(self.min_sep_m, 4) if self.min_sep_m < math.inf else None,
+            "min_wall_m": round(self.min_wall_m, 4) if self.min_wall_m < math.inf else None,
+            "violations": self.violations, "contacts": self.contacts, "estops": self.estops,
+            "blocks": len(self.log.of_type("block")),
+            "delays_fired": sum(d.on_at is not None for d in self.delays),
+            "cm_interventions": {n: {"count": r.cm_count, "seconds": round(r.cm_seconds, 3)}
+                                 for n, r in self.robot.items()},
+        }
+        if isinstance(self.dispatch, OnlineDispatch) and self.dispatch.decision_ms:
+            ms = sorted(self.dispatch.decision_ms)
+            out.update(decision_ms_mean=round(sum(ms) / len(ms), 4),
+                       decision_ms_p99=round(ms[int(0.99 * (len(ms) - 1))], 4),
+                       shield_interventions=self.dispatch.shielded)
+        return out
+
+
+# ------------------------------------------------------------------ scenarios
+def load_scenario(path: Path, scenario_id: str | None = None) -> tuple[Scenario, dict | None]:
+    """A scenario and its reference paths (scenario H) from a frozen data file."""
+    data = json.loads(Path(path).read_text())
+    if "scenario" in data:
+        paths = data.get("reference", {}).get("paths")
+        return Scenario.from_dict(data["scenario"]), (
+            {n: [tuple(c) for c in p] for n, p in paths.items()} if paths else None)
+    for item in data["scenarios"]:
+        if item["id"] == scenario_id:
+            return Scenario.from_dict(item), None
+    raise KeyError(f"{scenario_id} is not in {path}")
+
+
+def spawn_yaml(grid: ArenaGrid, scenario: Scenario) -> str:
+    """Robots file (Lab 8 robots_file format) placing each robot on its start cell."""
+    lines = [f"# {scenario.id}: generated by marl_swap.ros2_executor spawn-file"]
+    for name, ns in ROBOTS.items():
+        x, y = grid.to_map(grid.center(scenario.starts[name]))
+        yaw = math.radians(scenario.yaw_deg[name]) + grid.meta.theta
+        lines += [f"- robot_name: {ns}   # cell {list(scenario.starts[name])}",
+                  f"  x: {x:.4f}", f"  y: {y:.4f}", f"  yaw: {math.remainder(yaw, math.tau):.4f}"]
+    return "\n".join(lines) + "\n"
+
+
+def make_dispatch(grid: ArenaGrid, scenario: Scenario, method: str, paths=None, log: EventLog | None = None):
+    """The dispatcher for a method; CBS plans here (once) unless paths are given."""
+    if method == "rule":
+        return OnlineDispatch(grid, RulePolicy(), "rule"), {}
+    planner = CbsPlanner()
+    info = {}
+    if paths is None:
+        paths = planner.plan(grid, scenario.starts, scenario.goals)
+        info["planning_ms"] = round(planner.last_planning_ms, 2)
+    if isinstance(paths, Exhausted) or paths is None:
+        raise RuntimeError(f"CBS gave no plan: {paths}")
+    info.update(nominal_valid=plan_violation(grid, paths) is None, **_nominal(paths))
+    if method == "cbs_adg":
+        return AdgDispatch(grid, paths), info
+    if method == "follow":
+        return FollowDispatch(grid, paths), info
+    raise ValueError(method)
+
+
+# ------------------------------------------------------------------ ROS
+_STATUS = {4: "succeeded", 5: "canceled", 6: "aborted"}
+
+
+class RosIO:
+    """rclpy side: TF, odom, ground truth, collision monitor twists, FollowPath, SpeedLimit."""
+
+    def __init__(self, grid: ArenaGrid):
+        import rclpy
+        from geometry_msgs.msg import Twist
+        from nav2_msgs.action import FollowPath
+        from nav2_msgs.msg import SpeedLimit
+        from nav_msgs.msg import Odometry
+        from rclpy.action import ActionClient
+        from rclpy.parameter import Parameter
+        from tf2_ros import Buffer, TransformListener
+
+        self.rclpy, self.FollowPath, self.SpeedLimit = rclpy, FollowPath, SpeedLimit
+        rclpy.init()
+        self.grid = grid
+        self.node = rclpy.create_node("marl_swap_executor", parameter_overrides=[
+            Parameter("use_sim_time", Parameter.Type.BOOL, True)])
+        self.buffer = Buffer()
+        self.listener = TransformListener(self.buffer, self.node)
+        self.clients, self.limiters = {}, {}
+        self.odom_at = {n: None for n in ROBOTS}
+        self.truth = {n: None for n in ROBOTS}
+        self.cm = {n: {"in": 0.0, "out": 0.0} for n in ROBOTS}
+        self.goal_seq = {n: 0 for n in ROBOTS}
+        self.handles = {n: None for n in ROBOTS}
+        self.nav = {n: None for n in ROBOTS}
+        self.limit = {n: None for n in ROBOTS}       # (percent, publish until)
+        for name, ns in ROBOTS.items():
+            self.clients[name] = ActionClient(self.node, FollowPath, f"/{ns}/follow_path")
+            self.limiters[name] = self.node.create_publisher(SpeedLimit, f"/{ns}/speed_limit", 10)
+            self.node.create_subscription(Odometry, f"/{ns}/odom",
+                                          lambda m, n=name: self.odom_at.__setitem__(n, self.now()), 10)
+            self.node.create_subscription(Odometry, f"/{ns}/ground_truth",
+                                          lambda m, n=name: self.truth.__setitem__(n, m), 10)
+            self.node.create_subscription(Twist, f"/{ns}/cmd_vel_smoothed",
+                                          lambda m, n=name: self.cm[n].__setitem__("in", m.linear.x), 10)
+            self.node.create_subscription(Twist, f"/{ns}/cmd_vel",
+                                          lambda m, n=name: self.cm[n].__setitem__("out", m.linear.x), 10)
+
+    def now(self) -> float:
+        return self.node.get_clock().now().nanoseconds / 1e9
+
+    def wait_ready(self, timeout: float = 60.0) -> None:
+        deadline = time.monotonic() + timeout
+        for name, client in self.clients.items():
+            if not client.wait_for_server(timeout_sec=max(1.0, deadline - time.monotonic())):
+                raise RuntimeError(f"/{ROBOTS[name]}/follow_path is not available; start make nav first")
+        while time.monotonic() < deadline:
+            self.rclpy.spin_once(self.node, timeout_sec=0.05)
+            obs = self.observe()
+            if all(o.pose_xy is not None and o.truth_xy is not None and o.odom_age < ODOM_STALE_S
+                   for o in obs.values()):
+                return
+        raise RuntimeError("TF, odom or ground truth did not arrive")
+
+    def observe(self) -> dict[str, Observation]:
+        from rclpy.time import Time
+
+        from marl_swap.ros_tools import _yaw
+
+        now, out = self.now(), {}
+        for name, ns in ROBOTS.items():
+            pose, age = None, math.inf
+            try:
+                t = self.buffer.lookup_transform("map", f"{ns}/base_footprint", Time())
+                pose = (t.transform.translation.x, t.transform.translation.y)
+                age = now - Time.from_msg(t.header.stamp).nanoseconds / 1e9
+            except Exception:  # noqa: BLE001 - TF not available yet
+                pass
+            truth = self.truth[name]
+            cm = self.cm[name]
+            nav, self.nav[name] = self.nav[name], None
+            out[name] = Observation(
+                pose_xy=pose, pose_age=age,
+                odom_age=math.inf if self.odom_at[name] is None else now - self.odom_at[name],
+                truth_xy=None if truth is None else (truth.pose.pose.position.x, truth.pose.pose.position.y),
+                truth_yaw=0.0 if truth is None else _yaw(truth.pose.pose.orientation),
+                linear=0.0 if truth is None else math.hypot(truth.twist.twist.linear.x, truth.twist.twist.linear.y),
+                angular=0.0 if truth is None else truth.twist.twist.angular.z,
+                nav=nav, cm_active=abs(cm["out"]) < abs(cm["in"]) - CM_SLOWDOWN_MPS)
+        return out
+
+    def apply(self, commands: list[Command]) -> None:
+        from marl_swap.ros_tools import edge_path
+
+        for c in commands:
+            if c.kind == "follow":
+                a = self.grid.to_map(self.grid.center(c.move.source))
+                b = self.grid.to_map(self.grid.center(c.move.target))
+                goal = self.FollowPath.Goal(path=edge_path(self.node, a, b), controller_id="FollowPath",
+                                            goal_checker_id="goal_checker")
+                self.goal_seq[c.robot] += 1
+                seq = self.goal_seq[c.robot]
+                future = self.clients[c.robot].send_goal_async(goal)
+                future.add_done_callback(lambda f, n=c.robot, s=seq: self._accepted(n, s, f))
+            elif c.kind == "speed_limit":
+                self.limit[c.robot] = (c.percent, self.now() + 1.0)
+            elif c.kind == "cancel_all":
+                for name, handle in self.handles.items():
+                    if handle is not None:
+                        handle.cancel_goal_async()
+                    self.limit[name] = None
+
+    def _accepted(self, name: str, seq: int, future) -> None:
+        handle = future.result()
+        if seq != self.goal_seq[name]:
+            return
+        if handle is None or not handle.accepted:
+            self.nav[name] = "rejected"
+            return
+        self.handles[name] = handle
+        handle.get_result_async().add_done_callback(lambda f: self._result(name, seq, f))
+
+    def _result(self, name: str, seq: int, future) -> None:
+        if seq == self.goal_seq[name]:
+            self.nav[name] = _STATUS.get(future.result().status, str(future.result().status))
+
+    def publish_limits(self) -> None:
+        now = self.now()
+        for name, limit in self.limit.items():
+            if limit is None:
+                continue
+            percent, until = limit
+            if now > until:
+                self.limit[name] = None
+                continue
+            message = self.SpeedLimit(percentage=True, speed_limit=float(percent))
+            message.header.stamp = self.node.get_clock().now().to_msg()
+            self.limiters[name].publish(message)
+
+    def run(self, controller: Controller) -> None:
+        period = 1.0 / LOOP_HZ
+        next_step = self.now()
+        while not controller.done:
+            self.rclpy.spin_once(self.node, timeout_sec=0.01)
+            if self.now() < next_step:
+                continue
+            next_step += period
+            self.apply(controller.step(self.now(), self.observe()))
+            self.publish_limits()
+        settle = self.now() + 1.0
+        while self.now() < settle:                      # let cancels and limits go out
+            self.rclpy.spin_once(self.node, timeout_sec=0.05)
+            self.publish_limits()
+
+    def close(self) -> None:
+        self.node.destroy_node()
+        self.rclpy.shutdown()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Challenge 2 ROS 2 executor (PLAN step 6)")
+    parser.add_argument("command", choices=("spawn-file", "run"))
+    parser.add_argument("--scenario", type=Path, required=True)
+    parser.add_argument("--id")
+    parser.add_argument("--method", choices=("cbs_adg", "follow", "rule"), default="cbs_adg")
+    parser.add_argument("--no-delays", action="store_true")
+    parser.add_argument("--grid", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args(argv)
+    grid = ArenaGrid.load(args.grid)
+    scenario, reference = load_scenario(args.scenario, args.id)
+    if args.command == "spawn-file":
+        text = spawn_yaml(grid, scenario)
+        if args.out:
+            args.out.write_text(text)
+        print(text, end="")
+        return 0
+    use_delays = not args.no_delays
+    log = EventLog()
+    paths = reference if args.method == "follow" else None
+    dispatch, info = make_dispatch(grid, scenario, args.method, paths)
+    log.meta.update(method=args.method, scenario=scenario.id, platform="gazebo",
+                    variant="delay" if use_delays and scenario.delays else "no_delay",
+                    map_sha256=grid.meta.map_sha256, spec_version=SPEC_VERSION, git_commit=_git_commit(),
+                    t_step_s=T_STEP_S)
+    io = RosIO(grid)
+    try:
+        from marl_swap.ros_tools import loaded_footprints
+        try:
+            log.meta["footprints_loaded"] = loaded_footprints(io.node)
+        except Exception as error:  # noqa: BLE001 - recorded, not fatal
+            log.meta["footprints_loaded"] = {"error": str(error)}
+        io.wait_ready()
+        controller = Controller(grid, scenario, dispatch, use_delays, log=log)
+        io.run(controller)
+    finally:
+        io.close()
+    log.metrics.update(info, **controller.metrics())
+    if args.out:
+        log.write(args.out)
+    print(json.dumps(log.metrics, indent=1))
+    return 0 if log.metrics["success"] else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

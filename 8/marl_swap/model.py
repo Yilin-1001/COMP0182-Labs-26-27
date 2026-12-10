@@ -103,6 +103,13 @@ class DelayEvent:
     trigger_step: int          # the tick at which the slowdown starts (robot must be moving)
     delta_k: int               # extra ticks spent mid-edge
     progress: float | None = None  # where on the edge it stalls; None = where it is at the trigger
+    edge: tuple[Cell, Cell] | None = None  # only this move (source, target) triggers it (scenario H)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> DelayEvent:
+        edge = data.get("edge")
+        return cls(data["robot"], int(data["trigger_step"]), int(data["delta_k"]), data.get("progress"),
+                   None if edge is None else (tuple(edge[0]), tuple(edge[1])))
 
 
 @dataclass(frozen=True)
@@ -135,6 +142,6 @@ class Scenario:
             starts={k: tuple(v) for k, v in data["starts"].items()},
             goals={k: tuple(v) for k, v in data["goals"].items()},
             yaw_deg={k: int(v) for k, v in data["yaw_deg"].items()},
-            delays=tuple(DelayEvent(**event) for event in data.get("delays", ())),
+            delays=tuple(DelayEvent.from_dict(event) for event in data.get("delays", ())),
             witness=data.get("witness"),
         )

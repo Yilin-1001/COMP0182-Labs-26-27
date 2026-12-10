@@ -22,7 +22,7 @@ from marl_swap.model import Scenario, Status
 from marl_swap.validity import plan_violation, valid_joint_actions
 
 
-SPEC_VERSION = "1.7"
+SPEC_VERSION = "1.8"
 
 
 def _git_commit() -> str | None:
