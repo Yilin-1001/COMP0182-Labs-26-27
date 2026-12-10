@@ -21,8 +21,9 @@ sys.path[:0] = [str(LAB / "blind"), str(LAB / "scripts")]
 sys.path.insert(2, str(LAB / "packages/camera_decoder"))
 
 from arenas import arena_files, arena_name  # noqa: E402
+from escape import choose_twist, footprint_clearance  # noqa: E402
 from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
-from grid import Grid, inflate, line_of_sight, wall_facing  # noqa: E402
+from grid import Grid, escape_target, inflate, line_of_sight, passable, wall_facing  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 import settings  # noqa: E402
 import spawn  # noqa: E402
@@ -248,6 +249,94 @@ class CameraDecoderTests(unittest.TestCase):
         self.assertEqual(self.decode(decoder, self.packets[:10])[0], 10)
         self.assertEqual(decoder.stats["resets"], 1)
         self.assertEqual(decoder.stats["lost"], 0)
+
+
+class EscapeTargetTests(unittest.TestCase):
+    """grid.escape_target: where to go so the A* accepts the start again (seen on tb_116)."""
+
+    @staticmethod
+    def room_map():
+        """3 x 3 m, a 0.5 m wide, 0.6 m deep room open to the south, its back wall at y = 2.4."""
+        res = 0.05
+        data = np.zeros((60, 60), np.int16)
+        data[0, :] = data[-1, :] = data[:, 0] = data[:, -1] = 100
+        cell = lambda v: int(round(v / res))  # noqa: E731
+        data[cell(1.8):cell(2.45), cell(1.2):cell(1.25)] = 100   # west wall of the room
+        data[cell(1.8):cell(2.45), cell(1.75):cell(1.8)] = 100   # east wall
+        data[cell(2.4):cell(2.45), cell(1.2):cell(1.8)] = 100    # back wall
+        data[cell(0.5):cell(0.65), cell(2.5):cell(2.65)] = 100   # a block: its corner pocket
+        return Grid(data, res, 0.0, 0.0)
+
+    def test_stuck_against_the_back_wall_of_a_room(self):
+        costmap = inflate(self.room_map(), **settings.costmap_kwargs(TUNING))
+        x, y = 1.40, 2.30  # nose on the back wall, 0.1 m off the room's centre line
+        self.assertGreaterEqual(costmap.value(x, y), 99)  # what the planner refused
+        tx, ty = escape_target(costmap, x, y)
+        self.assertLess(costmap.value(tx, ty), 99)
+        self.assertTrue(1.25 < tx < 1.75 and ty < 2.4, (tx, ty))  # still in the room, not through a wall
+        self.assertLess(math.hypot(tx - x, ty - y), 0.25)
+        ix, iy = costmap.to_cell(tx, ty)
+        self.assertTrue(passable(costmap)[int(iy) - 1:int(iy) + 2, int(ix) - 1:int(ix) + 2].all())
+
+    def test_ignores_a_small_pocket(self):
+        costmap = inflate(self.room_map(), **settings.costmap_kwargs(TUNING))
+        data = costmap.data.copy()
+        data[30:34, 30:34] = 99
+        data[31:33, 31:33] = 0  # a 2 x 2 passable island
+        island = Grid(data, costmap.resolution, 0.0, 0.0, occupied_threshold=99, free_threshold=98)
+        tx, ty = escape_target(island, 1.6, 1.6)
+        self.assertFalse(1.5 <= tx <= 1.7 and 1.5 <= ty <= 1.7, (tx, ty))
+
+    def test_nothing_in_reach(self):
+        costmap = inflate(self.room_map(), **settings.costmap_kwargs(TUNING))
+        self.assertIsNone(escape_target(costmap, 1.5, 2.3, max_radius=0.05))
+
+
+class EscapeMotionTests(unittest.TestCase):
+    """escape.choose_twist: creeping away from walls without touching them."""
+
+    FOOTPRINT = (0.05, 0.115, 0.1)
+
+    @staticmethod
+    def wall(x0, y0, x1, y1, step=0.01):
+        n = int(math.hypot(x1 - x0, y1 - y0) / step) + 1
+        return np.linspace(x0, x1, n), np.linspace(y0, y1, n)
+
+    def points(self, *walls):
+        xs, ys = zip(*(self.wall(*w) for w in walls))
+        return np.concatenate(xs), np.concatenate(ys)
+
+    def test_clearance_sign(self):
+        self.assertAlmostEqual(footprint_clearance([0.10], [0.0], *self.FOOTPRINT), 0.05)
+        self.assertAlmostEqual(footprint_clearance([0.0], [0.15], *self.FOOTPRINT), 0.05)
+        self.assertLess(footprint_clearance([0.0], [0.05], *self.FOOTPRINT), 0)
+
+    def test_open_floor_takes_the_command(self):
+        px, py = self.points((1.0, -1, 1.0, 1))
+        self.assertEqual(choose_twist(px, py, self.FOOTPRINT, 0.05, 0.3), (0.05, 0.3))
+
+    def test_nose_on_a_wall_cannot_go_on_or_turn_but_can_back_off(self):
+        px, py = self.points((0.07, -0.5, 0.07, 0.5))  # bumper 2 cm from a wall
+        self.assertEqual(choose_twist(px, py, self.FOOTPRINT, 0.05, 0.4), (-0.05, 0.0))
+        self.assertEqual(choose_twist(px, py, self.FOOTPRINT, -0.05, 0.4)[0], -0.05)
+
+    def test_off_centre_in_a_narrow_room_backs_out_with_a_gentle_turn(self):
+        # the SIM case: back wall 0.13 m ahead, the left wall 0.05 m from the side, right 0.35 m
+        px, py = self.points((0.13, -0.4, 0.13, 0.4), (-0.8, 0.15, 0.13, 0.15), (-0.8, -0.35, 0.13, -0.35))
+        v, w = choose_twist(px, py, self.FOOTPRINT, -0.05, -0.4)  # back out, nose swinging right
+        self.assertLess(v, 0)
+
+    def test_no_turn_that_swings_a_corner_into_the_side_wall(self):
+        px, py = self.points((-0.8, 0.11, 0.3, 0.11))  # a wall 1 cm from the left side
+        # clockwise in place, the rear-left corner swings out to the left: refused
+        self.assertNotEqual(choose_twist(px, py, self.FOOTPRINT, 0.0, -0.4), (0.0, -0.4))
+        # reversing while turning clockwise swings it out too: it backs out straight instead
+        self.assertEqual(choose_twist(px, py, self.FOOTPRINT, -0.05, -0.4), (-0.05, 0.0))
+
+    def test_boxed_in_returns_none(self):
+        px, py = self.points((0.06, -0.3, 0.06, 0.3), (-0.125, -0.3, -0.125, 0.3),
+                             (-0.2, 0.11, 0.1, 0.11), (-0.2, -0.11, 0.1, -0.11))
+        self.assertIsNone(choose_twist(px, py, self.FOOTPRINT, 0.05, 0.4))
 
 
 class SpawnTests(unittest.TestCase):

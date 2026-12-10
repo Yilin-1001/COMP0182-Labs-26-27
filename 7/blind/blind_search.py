@@ -69,7 +69,8 @@ from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 from coverage import CameraCoverage, next_room_look  # noqa: E402
-from grid import Grid, wall_facing  # noqa: E402
+from escape import choose_twist  # noqa: E402
+from grid import escape_target, Grid, wall_facing  # noqa: E402
 from arenas import arena_files, arena_name  # noqa: E402
 import settings  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
@@ -103,6 +104,10 @@ class BlindSearch(Node):
             raise ValueError("Set robot_name to the full tb_<NAME> namespace")
         sim = self.get_parameter("use_sim_time").value
         self.base_frame = f"{self.robot}/base_footprint"
+        tuning = settings.load(settings.nav_tuning_path(self.arena))
+        # controller footprint around base_footprint (front, rear, half width), for the escape
+        self.footprint = tuple(float(tuning.get(k, d)) for k, d in (
+            ("footprint_front_m", 0.05), ("footprint_rear_m", 0.115), ("footprint_half_width_m", 0.1)))
 
         mission = yaml.safe_load((LAB / ("config/sim_mission.yaml" if sim else "config/real_mission.yaml")).read_text())
         key_file = arena_files(self.arena)["task"] if sim else LAB / "config/real_mission.yaml"
@@ -400,8 +405,92 @@ class BlindSearch(Node):
         touch = self.cfg["recovery"]["touch_distance"]
         return (costmap is not None and costmap.value(x, y) >= 99) or (near is not None and near[0] < touch)
 
+    def scan_points(self):
+        """Valid LiDAR returns as (x, y) arrays in the base_footprint frame (None without a scan)."""
+        scan = self.scan
+        if scan is None:
+            return None
+        ranges = np.asarray(scan.ranges, dtype=float)
+        angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
+        valid = np.isfinite(ranges) & (ranges > scan.range_min)
+        try:
+            tf = self.tf_buffer.lookup_transform(self.base_frame, scan.header.frame_id, Time())
+            t, q = tf.transform.translation, tf.transform.rotation
+            ox, oy, oyaw = t.x, t.y, 2.0 * math.atan2(q.z, q.w)
+        except TransformException:
+            ox = oy = oyaw = 0.0
+        r, a = ranges[valid], angles[valid] + oyaw
+        return ox + r * np.cos(a), oy + r * np.sin(a)
+
     def escape_from_wall(self):
-        """Turn away from the closest obstacle and creep clear of it with direct velocity commands."""
+        """Drive to the nearest point the planner accepts as a start, checking the footprint.
+
+        The course A* refuses a start within the inscribed radius of a wall, so a robot
+        left there fails every goal at once. The target is the nearest passable cell of
+        the global costmap (grid.escape_target), usually straight back out of a room the
+        robot faces the back wall of. Each step steers towards it (forwards or backwards,
+        whichever needs less turning) and takes the first command whose next 0.5 s keeps
+        the LiDAR returns outside the controller footprint (escape.choose_twist): with a
+        wall close at the side it backs out straight or with a gentle turn, and turns in
+        place only where the footprint's corners clear the walls.
+        """
+        _, costmap, _ = self.snapshot()
+        x, y, yaw = self.robot_pose()
+        target = escape_target(costmap, x, y) if costmap is not None else None
+        if target is None:
+            return self.escape_by_lidar()
+        speed = 0.05
+        self.log(f"Recovery: escaping to ({target[0]:.2f}, {target[1]:.2f}), "
+                 f"{math.hypot(target[0] - x, target[1] - y):.2f} m away (planner-free)")
+        direction = None
+        x0, y0 = x, y
+        deadline = time.monotonic() + 20.0
+        reached = False
+        while time.monotonic() < deadline:
+            x, y, yaw = self.robot_pose()
+            dx, dy = target[0] - x, target[1] - y
+            if math.hypot(dx, dy) < 0.03:
+                reached = True
+                break
+            if math.hypot(x - x0, y - y0) > 0.6:
+                self.get_logger().warning("Recovery: moved 0.6 m without reaching the target")
+                break
+            points = self.scan_points()
+            if points is None:
+                break
+            bearing = wrap(math.atan2(dy, dx) - yaw)
+            if direction is None:
+                direction = 1.0 if abs(bearing) <= math.pi / 2 else -1.0
+            error = bearing if direction > 0 else wrap(bearing - math.pi)
+            if abs(error) > 2.0:  # passed the target: it is now at the other end
+                direction, error = -direction, wrap(error - math.pi)
+            w = max(-0.4, min(0.4, 1.5 * error))
+            v = speed * direction * max(0.0, math.cos(error)) if abs(error) < 1.0 else 0.0
+            if v == 0.0:
+                v_try = speed * direction  # cannot turn here: (v, 0) and (-v, 0) are the fall-backs
+                choice = choose_twist(*points, self.footprint, 0.0, w) or \
+                    choose_twist(*points, self.footprint, v_try, w)
+            else:
+                choice = choose_twist(*points, self.footprint, v, w)
+            if choice is None:
+                self.get_logger().warning("Recovery: every move would touch a wall; stopping")
+                break
+            cmd = Twist()
+            cmd.linear.x, cmd.angular.z = choice
+            self.cmd_vel.publish(cmd)
+            time.sleep(0.05)
+        self.stop_robot()
+        time.sleep(0.6)  # let the global costmap catch up with the scan
+        _, costmap, _ = self.snapshot()
+        x, y, _ = self.robot_pose()
+        cost = costmap.value(x, y) if costmap is not None else -1
+        free = 0 <= cost < 99
+        self.log(f"Recovery: {'reached' if reached else 'stopped short of'} the target; "
+                 f"costmap {cost} at the robot ({'planner can start here' if free else 'still blocked'})")
+        return free
+
+    def escape_by_lidar(self):
+        """Without a costmap: turn away from the closest obstacle and creep clear of it."""
         clearance = self.cfg["recovery"]["wall_clearance"]
         near = self.nearest_obstacle()
         if near is None:
@@ -409,8 +498,13 @@ class BlindSearch(Node):
         if near[0] >= clearance:
             return True
         away = wrap(near[1] + math.pi)
-        # drive forwards or backwards, whichever needs the smaller turn
-        turn, direction = (away, 1.0) if abs(away) <= math.pi / 2 else (wrap(away - math.pi), -1.0)
+        if self.clear_range(away) < clearance + 0.10:
+            # a gap (a wall on the far side too): turning would sweep the corners into both
+            # walls, so leave along the gap, forwards or backwards, whichever is clearer
+            turn, direction = 0.0, (1.0 if self.clear_range(0.0) >= self.clear_range(math.pi) else -1.0)
+        else:
+            # drive forwards or backwards, whichever needs the smaller turn
+            turn, direction = (away, 1.0) if abs(away) <= math.pi / 2 else (wrap(away - math.pi), -1.0)
         _, _, yaw0 = self.robot_pose()
         target = wrap(yaw0 + turn)
         deadline = time.monotonic() + 10.0
@@ -456,11 +550,14 @@ class BlindSearch(Node):
         goal.time_allowance = DurationMsg(sec=10)
         if self._behaviour(self.backup_client, goal, 15.0):
             self.log(f"Recovery: backed up {backup:.2f} m")
-            return True
-        if self.rotate_by(math.pi / 2):
+        elif self.rotate_by(math.pi / 2):
             self.log("Recovery: back-up failed; quarter turn done")
-            return True
-        return self.escape_from_wall()
+        else:
+            return self.escape_from_wall()
+        time.sleep(0.6)  # let the global costmap catch up with the scan
+        if self.footprint_blocked():  # the planner would still refuse to start here
+            return self.escape_from_wall()
+        return True
 
     def rotate_by(self, angle):
         goal = Spin.Goal()

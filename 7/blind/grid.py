@@ -259,3 +259,35 @@ def reachable_mask(costmap: Grid, x: float, y: float, snap_radius: float = 0.35)
     if best is None:
         return np.zeros(ok.shape, dtype=bool)
     return labels == best[1]
+
+
+def escape_target(costmap: Grid, x: float, y: float, max_radius: float = 1.0,
+                  margin_cells: int = 1, min_area_cells: int = 40):
+    """Nearest map point the course A* accepts as a start, for a robot stuck near a wall.
+
+    The A* refuses a start whose cell is at or above the inscribed cost (253 -> 99):
+    within body radius + clearance of a wall. The point returned is passable with
+    margin_cells of passable cells around it (the costmap moves as the LiDAR redraws the
+    wall) and lies in a passable region of at least min_area_cells (not a pocket between
+    a wall and a scan speckle). None if there is no such point within max_radius.
+    """
+    ok = passable(costmap).astype(np.uint8)
+    deep = cv2.erode(ok, np.ones((3, 3), np.uint8), iterations=margin_cells) > 0 if margin_cells else ok > 0
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(ok, connectivity=4)
+    big = stats[:, cv2.CC_STAT_AREA] >= min_area_cells
+    big[0] = False  # label 0: the blocked cells
+    candidates = deep & big[labels] & (ok > 0)
+    ix, iy = costmap.to_cell(x, y)
+    r = int(math.ceil(max_radius / costmap.resolution))
+    x0, x1 = max(0, int(ix) - r), min(costmap.width, int(ix) + r + 1)
+    y0, y1 = max(0, int(iy) - r), min(costmap.height, int(iy) + r + 1)
+    window = candidates[y0:y1, x0:x1]
+    if not window.any():
+        return None
+    cy, cx = np.nonzero(window)
+    wx, wy = costmap.to_world(cx + x0, cy + y0)
+    d = np.hypot(wx - x, wy - y)
+    k = int(np.argmin(d))
+    if d[k] > max_radius:
+        return None
+    return float(wx[k]), float(wy[k])
