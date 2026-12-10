@@ -11,6 +11,7 @@ from pathlib import Path
 import yaml
 
 from coverage import CoverageSettings
+from doors import DoorSettings
 
 HERE = Path(__file__).resolve().parent
 LAB = HERE.parent
@@ -51,6 +52,25 @@ def coverage_settings(cfg: dict) -> CoverageSettings:
         room_min_area=c["room_min_area"], room_match_radius=c["room_match_radius"],
         pocket_min_area=c["pocket_min_area"], blacklist_radius=c["blacklist_radius"],
         min_range=c["min_range"])
+
+
+def room_look_method(cfg: dict) -> str:
+    """How exploration finds rooms: "doors" (door midpoints) or "pockets" (the earlier room looks)."""
+    method = cfg["mission"].get("room_look", "doors")
+    if method not in ("doors", "pockets"):
+        raise ValueError(f"mission.room_look must be doors or pockets, not {method!r}")
+    return method
+
+
+def door_settings(cfg: dict) -> DoorSettings:
+    d, c = cfg["doors"], cfg["coverage"]
+    return DoorSettings(
+        min_width=d["min_width"], max_width=d["max_width"], probe=d["probe"], open_jump=d["open_jump"],
+        cluster_radius=d["cluster_radius"], closed_fraction=d["closed_fraction"],
+        room_max_area=d["room_max_area"], room_max_depth=d["room_max_depth"], depth_margin=d["depth_margin"],
+        area_ratio=d["area_ratio"], room_min_area=c["room_min_area"],
+        view_distances=tuple(d["view_distances"]), view_max_cost=cfg["room"]["view_max_cost"],
+        match_radius=d["match_radius"], min_gain=d["min_gain"])
 
 
 def profile_kwargs(cfg: dict) -> dict:

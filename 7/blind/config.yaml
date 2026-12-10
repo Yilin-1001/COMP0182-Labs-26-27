@@ -28,6 +28,22 @@ coverage:                                # question 3: camera-aware search
   blacklist_radius: 0.35                 # (scale) no stop this close to one that failed
   min_range: 0.25                        # walls nearer than this do not count as seen
 
+doors:                                   # door-midpoint room looks (blind/doors.py)
+  min_width: 0.6                         # (scale) jamb to jamb, wall-cell centres; doorways are 1.0 m
+  max_width: 1.4                         # (scale) below the narrowest corridor (1.66 m)
+  probe: 0.3                             # (scale) side test this far from the door line
+  open_jump: 0.3                         # (scale) a side opens when it is this much wider than the door
+  cluster_radius: 0.7                    # (scale) door lines this close are the same door
+  closed_fraction: 0.15                  # a side is closed when at most this share of its edge is unmapped
+  room_max_area: 4.8                     # (scale) m^2: a bigger closed side is the explored arena
+  room_max_depth: 2.4                    # (scale) no room floor is further from its door line
+  depth_margin: 0.6                      # (scale) both sides open: the corridor reaches this much further
+  area_ratio: 2.0                        # both sides closed: the room is this much smaller
+  min_gain: 2.0                          # look through a door unless its room is all seen (rays); a
+                                         # room look needs room_look_min_gain (8): one look per door is cheap
+  view_distances: [0.7, 0.9, 0.5, 1.1]   # (scale) stop on the door normal, corridor side
+  match_radius: 0.5                      # (scale) same door across map updates
+
 vision:                                  # which PnP observations count
   sighted_max_distance: 4.0              # a sign is "sighted" (go and confirm it) within this range
   sighted_max_view_deg: 75.0             # and at most this far off frontal
@@ -67,6 +83,8 @@ recovery:                                # getting clear of a wall before a retr
   backup_m: 0.15                         # Nav2 BackUp distance
 
 mission:
+  room_look: doors                       # doors: look through each door's midpoint; pockets: the earlier
+                                         # corridor stop per room-like region (coverage.next_room_look)
   search_timeout_s: 900
   goal_timeout_s: 120
   max_failed_goals: 6

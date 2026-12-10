@@ -22,6 +22,7 @@ sys.path[:0] = [str(LAB / "blind"), str(LAB / "scripts")]
 from arenas import arena_files, arena_name  # noqa: E402
 from escape import choose_twist, footprint_clearance  # noqa: E402
 from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
+from doors import detect_doors, next_door_look  # noqa: E402
 from grid import Grid, escape_target, inflate, line_of_sight, passable, wall_facing  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 import settings  # noqa: E402
@@ -55,6 +56,8 @@ class SimArena:
     geometry = json.loads(FILES["geometry"].read_text())
     task = load_task(FILES["task"])
     coverage = settings.coverage_settings(CFG)
+    doors = settings.door_settings(CFG)
+    room_look = settings.room_look_method(CFG)
     scale = 1.0 if ARENA == "practice" else 0.5   # tolerances shrink with the arena
 
     @classmethod
@@ -387,7 +390,8 @@ class SearchTests(unittest.TestCase):
     goal_oriented=False is the earlier full camera-coverage search, for comparison.
     """
 
-    def run_search(self, start, goal_oriented=True, max_stops=30, progressive=False):
+    def run_search(self, start, goal_oriented=True, max_stops=30, progressive=False, method=None):
+        method = method or SimArena.room_look
         live = LiveMap(progressive)
         truth = SimArena.grid
         markers = {mid: (station, m, n) for station, (mid, m, n) in SimArena.markers().items()}
@@ -439,7 +443,8 @@ class SearchTests(unittest.TestCase):
 
         for k in range(12):  # start: a full spin
             look((start[0], start[1], start[2] + k * math.pi / 6))
-        failed, inspected = set(), []
+        failed, inspected, exited = set(), [], []
+        state["exits"] = []
         while len(confirmed) < len(markers) and len(stops) < max_stops:
             pending = [mid for mid in sighted if mid not in confirmed and mid not in failed]
             if goal_oriented and pending:
@@ -466,7 +471,20 @@ class SearchTests(unittest.TestCase):
                     break
             # a confirmed sign closes its room (the live node passes the same list)
             signs = [markers[mid][1:] for mid in confirmed] if goal_oriented else []
-            if goal_oriented:
+            if goal_oriented and method == "doors":
+                door = next_door_look(coverage, live.grid, live.costmap, state["pose"][:2], SimArena.doors,
+                                      inspected, signs=signs, room_boxes=list(boxes.values()), exited=exited)
+                if door is not None:
+                    (exited if door.kind == "exit" else inspected).append(door.door.key)
+                    stops.append((door.kind, round(door.gain)))
+                    if door.kind == "door":
+                        state["room_looks"].append((door.x, door.y))
+                    else:
+                        state["exits"].append((door.x, door.y))
+                    state["explore"].append(((door.x, door.y), set(confirmed)))
+                    drive((door.x, door.y, door.yaw), interrupt=True)
+                    continue
+            elif goal_oriented:
                 room = next_room_look(coverage, live.grid, live.costmap, state["pose"][:2], inspected,
                                       signs=signs)
                 if room is not None:
@@ -491,6 +509,7 @@ class SearchTests(unittest.TestCase):
                 stops.append(("tour", markers[mid][0]))
                 drive(view, interrupt=False)
         self.room_looks = state["room_looks"]
+        self.exits = state["exits"]
         self.explore_stops = state["explore"]  # (xy, marker ids confirmed when it was chosen)
         return confirmed, stops, state["travelled"]
 
@@ -577,6 +596,82 @@ class SearchTests(unittest.TestCase):
               f"(including its entrance tour)")
         self.assertLessEqual(totals[True][1], totals[False][1])
 
+    def room_starts(self):
+        """Inside each room of the arena (arena frame): the three fruit rooms, the front rooms, the left bay."""
+        k = 1.0 if ARENA == "real" else 2.0
+        a = SimArena.task["start"]["pose_arena"]
+        rooms = [[0.9, 2.55], [a[0], 2.55], [2.28, 2.55], [0.5, 0.45], [a[0], 0.45], [2.5, 0.45], [0.33, 1.5]]
+        if ARENA != "real":  # the practice arena: the lab layout with XY doubled, B2 centred
+            rooms = [[2 * x if x != a[0] else x, 2 * y] for x, y in rooms]
+        return [[x, y, math.pi / 2] for x, y in rooms]
+
+    def test_search_from_inside_every_room(self):
+        """Start deep in a room, the corridor unmapped: leave by its door, then the door looks.
+
+        With the door-midpoint method no look stands inside a sign's room: the side test
+        must not put a stop on the room side of a door, also when the robot started there.
+        """
+        rooms = [(mid, m, n, SimArena.door(s), SimArena.half_width(s)) for s, (mid, m, n) in SimArena.markers().items()]
+        for start_arena in self.room_starts():
+            confirmed, stops, travelled = self.run_search(SimArena.world(start_arena), progressive=True)
+            explore = sum(1 for s in stops if s[0] != "confirm")
+            print(f"\nfrom inside a room, start {np.round(start_arena, 2)}: {explore} explore + "
+                  f"{len(stops) - explore} confirm stops, {travelled:.1f} m\n  {stops}")
+            self.assertEqual(len(confirmed), 3, start_arena)
+            if SimArena.room_look != "doors":
+                continue
+            for xy in self.room_looks:
+                for mid, m, n, door, half in rooms:
+                    self.assertFalse(in_fruit_room(xy, m, n, door - 0.05 * SimArena.scale, half),
+                                     f"door look at {np.round(xy, 2)} inside the room of id {mid} "
+                                     f"(start {np.round(start_arena, 2)})")
+
+    def test_door_looks_against_room_looks(self):
+        """The door-midpoint method against the earlier room looks, on the growing map."""
+        totals = {}
+        for method in ("doors", "pockets"):
+            stops_n = metres = 0.0
+            missed = []
+            for start_arena in self.all_starts() + self.room_starts():
+                confirmed, stops, travelled = self.run_search(SimArena.world(start_arena), progressive=True,
+                                                              method=method)
+                if len(confirmed) < 3:
+                    missed.append(np.round(start_arena[:2], 2).tolist())
+                stops_n += len(stops)
+                metres += travelled
+            totals[method] = (stops_n, metres, missed)
+        n = len(self.all_starts() + self.room_starts())
+        for method, name in (("doors", "door midpoints"), ("pockets", "room looks")):
+            stops_n, metres, missed = totals[method]
+            print(f"\n{n} starts, growing map, {name}: {stops_n:.0f} stops, {metres:.1f} m, "
+                  f"{n - len(missed)}/{n} complete{f' (not from {missed})' if missed else ''}")
+        self.assertEqual(totals["doors"][2], [])
+        self.assertLessEqual(totals["doors"][0], totals["pockets"][0])
+
+
+
+class DoorTests(unittest.TestCase):
+    """doors.detect_doors on the whole SIM map."""
+
+    def test_every_doorway_once_and_its_room_side(self):
+        grid = SimArena.grid
+        doors = detect_doors(grid, SimArena.doors)
+        # three sign rooms, two front rooms and the middle front bay, the left bay
+        self.assertEqual(len(doors), 7, [np.round(d.mid, 2) for d in doors])
+        for station, (mid, m, n) in SimArena.markers().items():
+            inside = m + 0.5 * SimArena.door(station) * n
+            ix, iy = grid.to_cell(*inside)
+            door = [d for d in doors if d.room[int(iy), int(ix)]]
+            self.assertEqual(len(door), 1, station)
+            d = door[0]
+            # the door line lies across the room's mouth, the stop outside it, looking at the sign
+            depth = float((d.mid - m) @ n)
+            self.assertAlmostEqual(depth, SimArena.door(station), delta=0.12 * SimArena.scale + 0.05)
+            self.assertGreater(float(d.out @ n), 0.9)
+            view = d.mid + SimArena.doors.view_distances[0] * d.out
+            self.assertFalse(in_fruit_room(view, m, n, SimArena.door(station), SimArena.half_width(station)))
+            bearing = math.atan2(*(m - view)[::-1])
+            self.assertLess(abs(wrap(bearing - math.atan2(-d.out[1], -d.out[0]))), math.radians(15))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

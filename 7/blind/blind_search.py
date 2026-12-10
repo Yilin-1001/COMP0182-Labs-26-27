@@ -12,11 +12,15 @@ Phase 1 EXPLORE (goal-oriented)
   * a sign sighted in any frame (even while driving) interrupts travel: go to
     its entrance pose (sign pose + LiDAR map, blind/room_geometry.py), read 3
     fresh consecutive frames there and store that entrance pose;
-  * otherwise look into a room not yet looked into: one corridor stop (outside
-    the doorway) per room-like region of the live map, best gain per distance
-    first (blind/coverage.next_room_look); a room whose sign is confirmed is
-    done (one sign per room) and is never looked into again;
-  * only if every room has been looked into and a sign is still missing:
+  * otherwise look through a door not yet looked through (mission.room_look: doors,
+    blind/doors.py): every doorway of the live map, its room side told by which side
+    is closed by walls; the stop is on the corridor side of the door's midpoint,
+    facing straight through it; best gain per distance first. A robot inside a room
+    with no door left to look through first leaves by that room's door. A room whose
+    sign is confirmed is done (one sign per room) and is never looked into again.
+    (mission.room_look: pockets is the earlier corridor stop per room-like region,
+    blind/coverage.next_room_look);
+  * only if every door has been looked through and a sign is still missing:
     camera-coverage safety net (blind/coverage.next_view, mode "all");
   * ends when every sign's entrance is confirmed.
 Phase 2 PARK
@@ -69,6 +73,7 @@ from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 from coverage import CameraCoverage, next_room_look  # noqa: E402
+from doors import detect_doors, next_door_look  # noqa: E402
 from escape import choose_twist  # noqa: E402
 from grid import escape_target, Grid, line_of_sight, reachable_mask, wall_facing  # noqa: E402
 from arenas import arena_files, arena_name  # noqa: E402
@@ -123,6 +128,9 @@ class BlindSearch(Node):
         self.detect = make_detector(task.get("marker_dictionary", "DICT_4X4_50"))
 
         self.coverage = CameraCoverage(0.05, settings.coverage_settings(cfg))
+        self.room_look = settings.room_look_method(cfg)
+        self.door_settings = settings.door_settings(cfg)
+        self.debug_doors: list = []            # (j1, j2) of the doors found at the last plan
 
         self.lock = threading.RLock()
         self.grid: Grid | None = None
@@ -755,7 +763,7 @@ class BlindSearch(Node):
     def explore_pass(self, deadline):
         """Room looks, then safety-net views, until every sign is confirmed or nothing is left."""
         m = self.cfg["mission"]
-        blacklist, inspected, room_failures, failures = [], [], {}, 0
+        blacklist, inspected, exited, room_failures, failures = [], [], [], {}, 0
         while len(self.entrances) < len(self.key):
             if time.monotonic() > deadline:
                 self.get_logger().warning("EXPLORE: time limit reached")
@@ -768,9 +776,15 @@ class BlindSearch(Node):
             x, y, _ = self.robot_pose()
             t0 = time.monotonic()
             signs = list(self.sign_axes.values())
-            room = next_room_look(coverage, grid, costmap, (x, y), inspected, blacklist, signs)
+            if self.room_look == "doors":
+                self.debug_doors = [(d.j1, d.j2) for d in detect_doors(grid, self.door_settings)]
+                room = next_door_look(coverage, grid, costmap, (x, y), self.door_settings, inspected, blacklist,
+                                      signs, list(self.room_boxes.values()), exited)
+            else:
+                room = next_room_look(coverage, grid, costmap, (x, y), inspected, blacklist, signs)
+            kind = getattr(room, "kind", "room")
             if room is not None:
-                goal, gain, tier = (room.x, room.y, room.yaw), room.gain, "room"
+                goal, gain, tier = (room.x, room.y, room.yaw), room.gain, kind
             else:
                 nxt = coverage.next_view(grid, costmap, (x, y), blacklist, mode="all", signs=signs,
                                          room_boxes=list(self.room_boxes.values()))
@@ -782,8 +796,14 @@ class BlindSearch(Node):
             self.result["stops"].append({"pose": [round(v, 3) for v in goal], "gain": round(gain, 1),
                                          "tier": tier, "confirmed": confirmed,
                                          "plan_s": round(time.monotonic() - t0, 2)})
-            what = (f"look into room at ({room.centroid[0]:.2f}, {room.centroid[1]:.2f})"
-                    if room is not None else "safety-net view")
+            if room is None:
+                what = "safety-net view"
+            elif kind == "room":
+                what = f"look into room at ({room.centroid[0]:.2f}, {room.centroid[1]:.2f})"
+            else:
+                door = room.door
+                what = (f"{'look through' if kind == 'door' else 'leave the room by'} door at "
+                        f"({door.mid[0]:.2f}, {door.mid[1]:.2f}), {door.width:.2f} m wide, room side {door.side}")
             self.log(f"EXPLORE stop {len(self.result['stops'])}: {what}, gain {gain:.0f}, "
                      f"confirmed {confirmed}")
             res = self.move_to_view(goal, tier, interrupt=self.pending_id)
@@ -798,14 +818,14 @@ class BlindSearch(Node):
                     key = room.centroid
                     room_failures[key] = room_failures.get(key, 0) + 1
                     if room_failures[key] >= 2:
-                        inspected.append(key)
+                        (exited if kind == "exit" else inspected).append(key)
                 self.get_logger().warning(f"EXPLORE: stop failed ({res}); {failures} in a row")
                 if failures >= m["max_failed_goals"]:
                     break
                 continue
             failures = 0
             if room is not None:
-                inspected.append(room.centroid)
+                (exited if kind == "exit" else inspected).append(room.centroid)
             self.dwell()
 
     def revisit_seen_signs(self, deadline):
@@ -1001,6 +1021,11 @@ class BlindSearch(Node):
             a.color.r = 1.0 if name == "park" else 0.2
             a.color.g = 1.0 if name.startswith("view") else 0.2
             markers.markers.append(a)
+        doors = base("doors", 0, Marker.LINE_LIST)
+        doors.scale.x = 0.03
+        doors.color.r, doors.color.g, doors.color.b = 0.9, 0.1, 0.1
+        doors.points = [Point(x=float(p[0]), y=float(p[1]), z=0.05) for j1, j2 in self.debug_doors for p in (j1, j2)]
+        markers.markers.append(doors)
         cells = base("camera_coverage", 0, Marker.CUBE_LIST)
         cells.scale.x = cells.scale.y = 0.05
         cells.scale.z = 0.02
