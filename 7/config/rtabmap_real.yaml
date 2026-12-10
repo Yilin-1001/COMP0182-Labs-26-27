@@ -1,0 +1,18 @@
+# RTAB-Map overrides for the real-size arena (make mapping with ARENA=real), loaded after
+# config/static/rtabmap.yaml. They keep walls the LiDAR has seen from being erased.
+#
+# On tb_116 the map lost stretches of brick wall: a ray that misses a wall (passing over a
+# low brick when the robot pitches, or a weak return off a dark brick at a grazing angle)
+# clears every cell it crosses, out to Grid/RangeMax. The blind search then saw a doorway
+# and a "room" that were not there, drove towards it and failed when the wall came back.
+rtabmap:
+  ros__parameters:
+    # a ray with no return does not clear anything (it was 3.5 m of free space per ray);
+    # in the walled arena nearly every ray hits a wall, so free space still comes from those
+    map_empty_ray_tracing: false
+    # use returns up to 2.0 m (was 3.5): far rays are the sparse, grazing ones
+    Grid/RangeMax: "2.0"
+    # a wall cell, once hit, needs about five misses per hit to turn free (defaults
+    # 0.7 / 0.4: under two); occupancy is still the default 0.5
+    GridGlobal/ProbHit: "0.75"
+    GridGlobal/ProbMiss: "0.45"

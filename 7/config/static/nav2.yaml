@@ -74,8 +74,8 @@ global_costmap:
           marking: true
           clearing: true
           inf_is_valid: true
-          obstacle_max_range: 3.4
-          raytrace_max_range: 3.5
+          obstacle_max_range: $(var obstacle_mark_range_m)
+          raytrace_max_range: $(var obstacle_clear_range_m)
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
         inflation_radius: $(var obstacle_cost_radius_m)
@@ -108,8 +108,8 @@ local_costmap:
           marking: true
           clearing: true
           inf_is_valid: true
-          obstacle_max_range: 3.4
-          raytrace_max_range: 3.5
+          obstacle_max_range: $(var obstacle_mark_range_m)
+          raytrace_max_range: $(var obstacle_clear_range_m)
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
         inflation_radius: $(var obstacle_cost_radius_m)

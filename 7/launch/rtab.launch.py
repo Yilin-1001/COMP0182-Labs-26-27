@@ -1,4 +1,7 @@
-"""LiDAR RTAB-Map from Lab 6; works with either ROS 2 clock mode."""
+"""LiDAR RTAB-Map from Lab 6; works with either ROS 2 clock mode.
+
+arena:=real adds config/rtabmap_real.yaml, which keeps walls seen once from being erased.
+"""
 
 import re
 from pathlib import Path
@@ -18,16 +21,21 @@ def _nodes(context):
 
     database = Path.home() / "lab7_maps" / f"{name}_{uuid4().hex}.db"
     database.parent.mkdir(parents=True, exist_ok=True)
+    config = Path(__file__).resolve().parents[1] / "config"
+    files = [str(config / "static/rtabmap.yaml")]
+    if LaunchConfiguration("arena").perform(context).strip().lower() == "real":
+        files.append(str(config / "rtabmap_real.yaml"))
 
     return [
         LogInfo(msg=f"RTAB-Map database: {database}"),
+        LogInfo(msg=f"RTAB-Map parameters: {', '.join(Path(f).name for f in files)}"),
         Node(
             package="rtabmap_slam",
             executable="rtabmap",
             name="rtabmap",
             output="screen",
             parameters=[
-                str(Path(__file__).resolve().parents[1] / "config/static/rtabmap.yaml"),
+                *files,
                 {
                     "frame_id": f"{name}/base_footprint",
                     "odom_frame_id": f"{name}/odom",
@@ -49,6 +57,10 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "use_sim_time", default_value="true", choices=["true", "false"],
                 description="SIM true or approved real robot false",
+            ),
+            DeclareLaunchArgument(
+                "arena", default_value="",
+                description="real: add config/rtabmap_real.yaml (walls seen once are kept)",
             ),
             OpaqueFunction(function=_nodes),
         ]

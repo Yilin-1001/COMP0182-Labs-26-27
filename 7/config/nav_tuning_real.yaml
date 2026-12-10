@@ -43,3 +43,11 @@ goal_heading_tolerance_rad: 0.15
 footprint_front_m: 0.05
 footprint_rear_m: 0.115
 footprint_half_width_m: 0.1
+
+# costmap obstacle layer: mark walls from returns up to this far (metres)
+obstacle_mark_range_m: 3.0
+
+# ... but clear cells only along the nearest part of each ray: a ray that missed a wall
+# (dark brick, grazing angle, or over a low brick) must not erase a wall seen from closer;
+# the practice tuning keeps 3.4 / 3.5
+obstacle_clear_range_m: 1.5

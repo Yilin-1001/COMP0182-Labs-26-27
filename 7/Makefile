@@ -113,8 +113,8 @@ sim: ## Start Gazebo in simulation time (START=random or hidden; ARENA=real for 
 localise: ## Start the supplied map and AMCL
 	@$(ROS_BASE) exec ros2 launch ./launch/amcl.launch.py "robot_name:=$$ROBOT_NAME" "map_file:=$$MAP" "use_sim_time:=$$USE_SIM_TIME" "seed_start:=$$USE_SIM_TIME" "arena:=$$ARENA"
 
-mapping: ## Start RTAB-Map with AMCL stopped
-	@$(ROS_BASE) exec ros2 launch ./launch/rtab.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME"
+mapping: ## Start RTAB-Map with AMCL stopped (ARENA=real: config/rtabmap_real.yaml keeps walls)
+	@$(ROS_BASE) exec ros2 launch ./launch/rtab.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME" "arena:=$$ARENA"
 
 nav: ## Start Nav2 with the custom planner bridge (ARENA=real: config/nav_tuning_real.yaml)
 	@$(ROS_OVERLAY) python3 scripts/wait_for_odom_tf.py "$$ROBOT_NAME" && \
