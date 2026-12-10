@@ -16,13 +16,36 @@ import cv2
 import numpy as np
 
 
-def make_detector(dictionary_name: str):
+EDGE_PAD_PX = 40
+
+
+def make_detector(dictionary_name: str, pad_px: int = EDGE_PAD_PX):
+    """Return ``detect(image) -> (corners, ids)`` with corners in the input image's pixels.
+
+    The image is framed with ``pad_px`` of white before detection. ArUco finds
+    the black border as a contour on a lighter background; when a sign sits at
+    the edge of the frame (close up, or the camera aimed high) the white quiet
+    zone is cut off and the marker is missed. On the real robot this turned a
+    frame with no detection into ID 42 with nothing else changed.
+    """
     dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary_name))
     if hasattr(cv2.aruco, "ArucoDetector"):
         detector = cv2.aruco.ArucoDetector(dictionary, cv2.aruco.DetectorParameters())
-        return lambda image: detector.detectMarkers(image)[:2]
-    parameters = cv2.aruco.DetectorParameters_create()
-    return lambda image: cv2.aruco.detectMarkers(image, dictionary, parameters=parameters)[:2]
+        raw = lambda image: detector.detectMarkers(image)[:2]  # noqa: E731
+    else:
+        parameters = cv2.aruco.DetectorParameters_create()
+        raw = lambda image: cv2.aruco.detectMarkers(image, dictionary, parameters=parameters)[:2]  # noqa: E731
+
+    def detect(image):
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+        if pad_px <= 0:
+            return raw(gray)
+        framed = cv2.copyMakeBorder(gray, pad_px, pad_px, pad_px, pad_px,
+                                    cv2.BORDER_CONSTANT, value=255)
+        corners, ids = raw(framed)
+        return tuple(c - np.float32(pad_px) for c in corners), ids
+
+    return detect
 
 
 def default_intrinsics(width: int, height: int, hfov_rad: float):

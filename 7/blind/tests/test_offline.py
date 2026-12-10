@@ -13,6 +13,7 @@ import sys
 import time
 import unittest
 
+import cv2
 import numpy as np
 
 LAB = Path(__file__).resolve().parents[2]
@@ -25,6 +26,7 @@ from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right
 import settings  # noqa: E402
 import spawn  # noqa: E402
 from sim_assets import arena_pose_to_world, load_task  # noqa: E402
+from vision import make_detector  # noqa: E402
 
 ARENA = arena_name(os.environ.get("ARENA", ""))
 FILES = arena_files(ARENA)
@@ -150,6 +152,32 @@ class CoverageTests(unittest.TestCase):
         stop = coverage.next_view(grid, inflate(grid), (1.25, 1.5), mode="all")
         self.assertIsNotNone(stop)
         self.assertEqual(stop[5], "outside")
+
+
+class DetectorTests(unittest.TestCase):
+    """A sign at the frame edge has no white quiet zone (seen on the real robot)."""
+
+    @staticmethod
+    def marker(marker_id, side):
+        d = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+        draw = getattr(cv2.aruco, "generateImageMarker", None) or cv2.aruco.drawMarker
+        return cv2.cvtColor(draw(d, marker_id, side), cv2.COLOR_GRAY2BGR)
+
+    def test_marker_touching_the_bottom_edge_is_found(self):
+        image = np.full((480, 640, 3), 200, np.uint8)
+        image[360:480, 300:420] = self.marker(42, 120)
+        self.assertIsNone(make_detector("DICT_4X4_50", pad_px=0)(image)[1])
+        corners, ids = make_detector("DICT_4X4_50")(image)
+        self.assertEqual(ids.ravel().tolist(), [42])
+        np.testing.assert_allclose(corners[0].reshape(4, 2).min(axis=0), [300, 360], atol=1.0)
+
+    def test_corners_are_in_the_original_pixels(self):
+        image = np.full((480, 640, 3), 255, np.uint8)
+        image[100:220, 300:420] = self.marker(7, 120)
+        corners, ids = make_detector("DICT_4X4_50")(image)
+        self.assertEqual(ids.ravel().tolist(), [7])
+        np.testing.assert_allclose(corners[0].reshape(4, 2),
+                                   [[300, 100], [419, 100], [419, 219], [300, 219]], atol=1.0)
 
 
 class SpawnTests(unittest.TestCase):
