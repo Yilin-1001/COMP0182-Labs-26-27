@@ -2,6 +2,7 @@
 (PLAN step 5).
 
     python3 -m marl_swap.evaluate --run baseline_2d --methods cbs_adg rule [--sets test] [--workers 20]
+    python3 -m marl_swap.evaluate --run dqn_2d --methods dqn --model marl_swap/data/dqn_vdn_seed0.npz
 
 Each episode's log goes to results/challenge2/<run>/<method>/<variant>/<id>.json; the summary
 to results/challenge2/<run>/summary.json (and --summary-copy, if given).
@@ -23,6 +24,7 @@ from scipy import stats
 
 from marl_swap import benchmark as bm
 from marl_swap.baselines import CbsPlanner, RulePolicy
+from marl_swap.dqn_vdn import DqnPolicy
 from marl_swap.grid_builder import DEFAULT_OUT, ArenaGrid
 from marl_swap.model import Scenario
 from marl_swap.runner import _git_commit, run_cbs_adg, run_online
@@ -82,7 +84,7 @@ KEEP = ("success", "failure", "ticks", "makespan_exec", "soc_exec", "makespan_no
 
 def _episodes(args) -> list[dict]:
     """Every method and variant of one scenario; CBS plans once for both variants."""
-    grid, scenario, methods, out_dir, commit = args
+    grid, scenario, methods, out_dir, commit, model = args
     records = []
     for method in methods:
         planner, paths = (CbsPlanner(), None) if method == "cbs_adg" else (None, None)
@@ -93,8 +95,11 @@ def _episodes(args) -> list[dict]:
             if method == "cbs_adg":
                 log = run_cbs_adg(grid, scenario, use_delays, planner, paths)
             else:
-                log = run_online(grid, scenario, RulePolicy(), method, use_delays)
+                policy = DqnPolicy.load(model) if method == "dqn" else RulePolicy()
+                log = run_online(grid, scenario, policy, method, use_delays)
             log.meta.update(variant=variant, subset=scenario.subset, git_commit=commit)
+            if method == "dqn":
+                log.meta["model"] = str(model)
             if out_dir is not None:
                 log.write(out_dir / method / variant / f"{scenario.id}.json")
             records.append({"id": scenario.id, "subset": scenario.subset, "method": method,
@@ -103,9 +108,11 @@ def _episodes(args) -> list[dict]:
 
 
 def run(grid: ArenaGrid, scenarios: list[Scenario], methods: list[str], workers: int,
-        out_dir: Path | None) -> list[dict]:
+        out_dir: Path | None, model: Path | None = None) -> list[dict]:
+    if "dqn" in methods and model is None:
+        raise ValueError("method dqn needs a model (.npz from marl_swap.train_dqn)")
     commit = _git_commit()
-    tasks = [(grid, s, methods, out_dir, commit) for s in scenarios]
+    tasks = [(grid, s, methods, out_dir, commit, model) for s in scenarios]
     with Pool(workers) as pool:
         return [r for batch in pool.imap(_episodes, tasks) for r in batch]
 
@@ -165,7 +172,8 @@ def summarise(records: list[dict]) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate methods on the frozen 2D sets")
     parser.add_argument("--run", required=True)
-    parser.add_argument("--methods", nargs="+", default=["cbs_adg", "rule"])
+    parser.add_argument("--methods", nargs="+", choices=("cbs_adg", "rule", "dqn"), default=["cbs_adg", "rule"])
+    parser.add_argument("--model", type=Path, help="DQN weights (.npz) for --methods dqn")
     parser.add_argument("--sets", choices=("test", "val"), default="test")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--grid", type=Path, default=DEFAULT_OUT)
@@ -175,9 +183,10 @@ def main(argv: list[str] | None = None) -> int:
     subsets = bm.SUBSETS if args.sets == "test" else tuple(f"VAL-{s}" for s in bm.SUBSETS)
     scenarios = [s for subset in subsets for s in bm.load_subset(bm.subset_path(subset))]
     out_dir = RESULTS / args.run
-    records = run(grid, scenarios, args.methods, args.workers, out_dir)
+    records = run(grid, scenarios, args.methods, args.workers, out_dir, args.model)
     summary = {"run": args.run, "git_commit": _git_commit(), "map_sha256": grid.meta.map_sha256,
-               "sets": args.sets, "methods": args.methods, **summarise(records)}
+               "sets": args.sets, "methods": args.methods,
+               "model": str(args.model) if args.model else None, **summarise(records)}
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "records.json").write_text(json.dumps(records, indent=1) + "\n")
     text = json.dumps(summary, indent=1) + "\n"

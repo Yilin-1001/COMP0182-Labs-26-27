@@ -97,6 +97,9 @@ class Env2D:
         phi = self._potential()
         batch = {n: Move(s.cell, joint[n].apply(s.cell)) for n, s in self.states.items()
                  if s.status is Status.IDLE and joint[n] is not Action.WAIT}
+        for name, state in self.states.items():   # wait_i of the observation (SPEC §5.2); submit resets it
+            if state.status is Status.IDLE and joint[name] is Action.WAIT:
+                state.wait_steps += 1
         if batch:
             result = self.submit(batch)
             if not result.accepted:
