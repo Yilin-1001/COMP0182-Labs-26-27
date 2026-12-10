@@ -61,6 +61,7 @@ from rclpy.duration import Duration  # noqa: E402
 from rclpy.executors import MultiThreadedExecutor  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.qos import QoSProfile, ReliabilityPolicy  # noqa: E402
+from rclpy.signals import SignalHandlerOptions  # noqa: E402
 from rclpy.time import Time  # noqa: E402
 from sensor_msgs.msg import CameraInfo, Image, LaserScan  # noqa: E402
 from rclpy.utilities import remove_ros_args  # noqa: E402
@@ -834,7 +835,9 @@ def main():
     arena = arena_name(args.arena)
     config_file = settings.config_path(arena, args.config)
     cfg = settings.load(config_file)
-    rclpy.init()
+    # rclpy's own SIGINT handler shuts the context down before KeyboardInterrupt reaches
+    # us, so stop_robot() could neither cancel the Nav2 goal nor publish a zero Twist
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = BlindSearch(cfg, arena, config_file)
     executor = MultiThreadedExecutor(num_threads=4)
     executor.add_node(node)
