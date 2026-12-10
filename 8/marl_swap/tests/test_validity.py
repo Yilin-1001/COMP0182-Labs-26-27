@@ -140,3 +140,17 @@ def test_random_async_play_is_safe_and_all_wait_is_always_valid(seed):
 
 def test_random_async_play_exercises_ordered_pairs():
     assert sum(_random_async_play(seed) for seed in range(6, 12)) > 10
+
+
+def test_sweep_sep_adds_the_executor_margin_to_moving_robots():
+    """B moves north from (5,5) with its pose 3 cm west of the centre; C's move (7,4)->(7,3)
+    passes 0.3625 m from B's remaining sweep: valid at min_sep, not with a 4 cm margin."""
+    states = states_at(GRID, {"A": (0, 11), "B": (5, 5), "C": (7, 4)})
+    b = states["B"]
+    b.status, b.committed = Status.IN_TRANSIT, Move((5, 5), (5, 6))
+    centre = GRID.center((5, 5))
+    b.pose_xy = (centre[0] - 0.03, centre[1])
+    joint = {"A": Action.WAIT, "B": Action.N, "C": Action.S}
+    assert joint in valid_joint_actions(GRID, states)
+    assert joint not in valid_joint_actions(GRID, states, sweep_sep=MIN_SEP + 0.04)
+    assert joint_violation(GRID, states, joint, sweep_sep=MIN_SEP + 0.04).kind == "in_transit"

@@ -76,12 +76,15 @@ def forced_action(state: RobotState) -> Action:
     return Action.WAIT
 
 
-def valid_joint_actions(grid: ArenaGrid, states: dict[str, RobotState]) -> list[dict[str, Action]]:
+def valid_joint_actions(grid: ArenaGrid, states: dict[str, RobotState],
+                        sweep_sep: float | None = None) -> list[dict[str, Action]]:
     """Joint actions for every robot. Idle robots enumerate their legal actions; moving
     (in transit or deferred) and parked robots keep their forced action. A combination is
     kept when the robots that start now pass nominal_check among themselves and against the
-    robots standing still, and every new move keeps min_sep from each moving robot's
-    remaining sweep. Deterministic order; the all-WAIT combination is always included."""
+    robots standing still, and every new move keeps sweep_sep (default min_sep; the ROS
+    executor's measured_sep, which adds its localisation margin) from each moving robot's
+    remaining sweep, as ExecutorCore.submit checks it. Deterministic order; the all-WAIT
+    combination is always included."""
     names = sorted(states)
     options = []
     for name in names:
@@ -95,13 +98,13 @@ def valid_joint_actions(grid: ArenaGrid, states: dict[str, RobotState]) -> list[
     result = []
     for combo in itertools.product(*options):
         joint = dict(zip(names, combo))
-        if joint_violation(grid, states, joint, sweeps) is None:
+        if joint_violation(grid, states, joint, sweeps, sweep_sep) is None:
             result.append(joint)
     return result
 
 
 def joint_violation(grid: ArenaGrid, states: dict[str, RobotState], joint: dict[str, Action],
-                    sweeps: dict | None = None) -> Violation | None:
+                    sweeps: dict | None = None, sweep_sep: float | None = None) -> Violation | None:
     names = sorted(states)
     still = [n for n in names if not is_moving(states[n])]
     cur = {n: states[n].cell for n in still}
@@ -111,15 +114,16 @@ def joint_violation(grid: ArenaGrid, states: dict[str, RobotState], joint: dict[
         return violation
     if sweeps is None:
         sweeps = {n: remaining_sweep(grid, states[n]) for n in names if is_moving(states[n])}
+    sep = grid.meta.min_sep if sweep_sep is None else sweep_sep
     for n in still:
-        if joint[n] is Action.WAIT and states[n].status is not Status.IDLE:
+        if joint[n] is Action.WAIT:      # only robots that start a move, as ExecutorCore._check
             continue
         a, b = grid.center(cur[n]), grid.center(nxt[n])
         for m, (p, q) in sweeps.items():
             if nxt[n] == states[m].committed.target:
                 return Violation("vertex", (n, m), f"{n} enters {nxt[n]}, the target of moving {m}")
             distance = segment_segment_distance(a, b, p, q)
-            if distance < grid.meta.min_sep - EPS:
+            if distance < sep - EPS:
                 return Violation("in_transit", (n, m), f"{distance:.4f} m to {m}'s remaining sweep")
     return None
 

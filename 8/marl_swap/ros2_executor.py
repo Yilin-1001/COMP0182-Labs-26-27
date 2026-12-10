@@ -206,7 +206,7 @@ class OnlineDispatch:
         states = ctrl.core.robots
         if ctrl.elapsed < self.retry_at or not any(s.status is Status.IDLE for s in states.values()):
             return []
-        valid = valid_joint_actions(self.grid, states)
+        valid = valid_joint_actions(self.grid, states, sweep_sep=ctrl.core.measured_sep)
         started = time.perf_counter()
         joint = self.policy.decide(self.grid, states, valid)
         self.decision_ms.append((time.perf_counter() - started) * 1000)

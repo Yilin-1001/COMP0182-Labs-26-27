@@ -56,6 +56,35 @@ def test_a_robot_starting_at_its_goal_counts_as_arrived_at_zero():
         assert m["makespan_exec_s"] > 0 and m["soc_exec_s"] >= m["makespan_exec_s"]
 
 
+def test_online_dispatch_offers_only_joint_actions_the_executor_accepts():
+    """In ROS the executor keeps min_sep + LOCALISATION_MARGIN_M from moving robots, so the
+    online policy's A_valid must use the same separation (a rule run once chose a move
+    0.36 m from a moving robot's sweep and the executor rejected it). B moves north with its
+    pose 3 cm west of the centre; C's move (7,3)->(7,4) would pass 0.3625 m from it."""
+    from marl_swap.model import Action, Move
+    from marl_swap.tests.support import open_grid
+    g = open_grid(12, 12)
+    scenario = _scenario({"A": (0, 11), "B": (5, 5), "C": (7, 3)}, {"A": (0, 11), "B": (5, 6), "C": (7, 6)})
+
+    class Spy:
+        def decide(self, grid_, states, valid):
+            self.valid = valid
+            return valid[0]
+
+    spy = Spy()
+    c = rx.Controller(g, scenario, rx.OnlineDispatch(g, spy, "spy"), walls=[])
+    assert c.core.submit({"B": Move((5, 5), (5, 6))}).accepted
+    centre = g.center((5, 5))
+    c.core.update_pose("B", (centre[0] - 0.03, centre[1]), 0.0)
+    c.dispatch.requests(c)
+    assert {"A": Action.WAIT, "B": Action.N, "C": Action.N} not in spy.valid
+    assert {"A": Action.WAIT, "B": Action.N, "C": Action.WAIT} in spy.valid
+    for joint in spy.valid:
+        moves = {n: Move(st.cell, joint[n].apply(st.cell)) for n, st in c.core.robots.items()
+                 if st.status is Status.IDLE and joint[n] is not Action.WAIT}
+        assert c.core._check(moves) is None, joint
+
+
 def test_delay_slows_the_robot_for_delta_k_steps():
     g = grid()
     scenario = _scenario(*CASE, [DelayEvent("B", 0, 2, 0.5)])
