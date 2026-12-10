@@ -3,7 +3,7 @@
 `make blind` 的参数是按 SIM 练习场地调的，直接搬到 REAL 大概率会失败，主要有三个原因：
 
 1. **SIM 场地被放大了一倍。** [`arena.json`](../../config/static/arena.json) 写明 SIM 场地是按照片布局把 XY 放大 2 倍得到的（机器人尺寸不变），而且“不是实测的场地”。[`blind/config.yaml`](../../blind/config.yaml) 开头也写了：标 `(scale)` 的参数按 SIM 调，**REAL 场地大约只有一半大**。门、走廊、房间都会变小，机器人却一样大。
-2. **REAL 模式下少了牌子尺寸，程序会直接退出。** `USE_SIM_TIME=false` 时，标签对照表从 [`config/real_mission.yaml`](../../config/real_mission.yaml) 读，那里没有 `black_square_m`，而 `camera.marker_side_m` 默认是 `null`。见 [`blind_search.py:103`](../../blind/blind_search.py#L103)。
+2. **REAL 模式的牌子尺寸来自 [`config/real_mission.yaml`](../../config/real_mission.yaml)。** `USE_SIM_TIME=false` 时，标签对照表和 `markers.black_square_m` 都从这里读；`camera.marker_side_m` 为 `null` 时就用它。实测黑色方块边长约 **0.12 m**（2026-12-10，已填入）。SIM 的牌子模型仍是 0.18 m，两者不再相同。见 [`blind_search.py:113`](../../blind/blind_search.py#L113)。
 3. **相机测距依赖两个只能实测的量。** 牌子的位置来自单目 PnP，PnP 的距离和**牌子边长**、**相机焦距**都成正比。这两个量差 10%，牌子的位置就差 10%，门口位姿和停车位也跟着偏。
 
 本文按优先级标注：
@@ -78,7 +78,7 @@
 | 各房间 `w_room × d_room` |  |  |
 | `s_room`（最近的两个房间中心距离） |  |  |
 | 门外走廊纵深 |  |  |
-| 各牌子黑色方块边长 `s_marker` |  |  |
+| 各牌子黑色方块边长 `s_marker` | 约 0.12 m | 2026-12-10 实测，已填入 `real_mission.yaml` |
 | 板子边长 |  |  |
 | `camera_info` 是否可用 / 分辨率 |  |  |
 | 水平视场角 `hfov` |  |  |
@@ -96,7 +96,7 @@
 |---|---|---|
 | [`config/real_mission.yaml`](../../config/real_mission.yaml) | `target_fruit` | 助教分配的目标（现在是 `null`，程序会报错） |
 |  | `marker_id_to_fruit`、`marker_dictionary` | 助教给的真实对照表（B4） |
-| [`blind/config.yaml`](../../blind/config.yaml) | `camera.marker_side_m` | 实测的黑色方块边长 `s_marker`（B1），单位 m |
+| [`config/real_mission.yaml`](../../config/real_mission.yaml) | `markers.black_square_m` | 已填 `0.12`（B1 实测）。`camera.marker_side_m` 保持 `null`，填了数值会同时覆盖 SIM |
 | `.env` | `USE_SIM_TIME` | `false` |
 |  | `ROS_LOCALHOST_ONLY` | 通常为 `0`：要和机器人跨机通信（SIM 用的 `1` 只允许本机通信；以助教要求为准） |
 |  | `ROBOT_NAME`、`ROS_DOMAIN_ID` | 助教分配的机器人名（`tb_<NAME>`）和 DDS 域号 |

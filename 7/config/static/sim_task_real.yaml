@@ -13,7 +13,8 @@ marker_id_to_fruit:
   42: strawberry
 
 markers:
-  black_square_m: 0.18           # same as the practice SIM; measure the real signs (sim2real B1)
+  black_square_m: 0.18           # the Gazebo sign models (shared with the practice SIM); the real
+                                 # signs measure 0.12, set in config/real_mission.yaml
   board_size_m: 0.24
   placements:                    # in line with each room's doorway, the whole board visible through it,
                                  # 0.02 m off the back wall; B1 and B3 mirror each other about x = 1.59

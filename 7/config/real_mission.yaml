@@ -6,6 +6,10 @@ marker_id_to_fruit:
   23: apple
   42: strawberry
 
+markers:
+  black_square_m: 0.12   # measured 2026-12-10: side of the black ArUco square (not the board);
+                         # blind search uses it when camera.marker_side_m is null
+
 # record [x, y, yaw] in the map frame, in metres and radians
 # record the start and both poses in each room
 start_pose: [null, null, null]
