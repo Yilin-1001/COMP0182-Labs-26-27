@@ -200,3 +200,12 @@ def test_runner_writes_one_full_episode_log(tmp_path, method):
     assert log.meta["map_sha256"] == real_grid().meta.map_sha256
     assert {"start", "arrive"} <= {e["type"] for e in log.events}
     assert {"success", "failure", "makespan_exec", "soc_exec", "min_sep_m", "delays_fired"} <= set(log.metrics)
+
+
+def test_cbs_adg_parks_a_robot_that_never_moves():
+    """S1: the third robot's plan has no moves; it must still count as arrived."""
+    starts = {"A": (15, 10), "B": (8, 14), "C": (20, 5)}
+    goals = {"A": (8, 14), "B": (15, 10), "C": (20, 5)}
+    log = run_cbs_adg(real_grid(), _scenario(starts, goals), use_delays=False)
+    m = log.metrics
+    assert m["success"] and (m["makespan_exec"], m["soc_exec"]) == (m["makespan_nominal"], m["soc_nominal"])

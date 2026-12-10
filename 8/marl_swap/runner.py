@@ -76,8 +76,8 @@ def run_cbs_adg(grid: ArenaGrid, scenario: Scenario, use_delays: bool = True,
         log.metrics.update(success=False, failure="adg_cycle", detail=str(error))
         return log
     done, running = set(), {}
-    for name, moves in adg.by_robot.items():
-        if not moves:
+    for name in scenario.starts:                 # a robot without moves has no ADG node
+        if not adg.by_robot.get(name):
             env.park(name)
     while not env.done:
         free = {r for r, s in env.states.items() if r not in running and s.status is Status.IDLE}
