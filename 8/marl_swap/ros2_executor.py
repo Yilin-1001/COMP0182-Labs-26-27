@@ -266,6 +266,9 @@ class Controller:
                                  margin_m=LOCALISATION_MARGIN_M)
         self.delays = [_Delay(d) for d in scenario.delays] if use_delays else []
         self.robot = {n: _Robot() for n in ROBOTS}
+        for n in ROBOTS:                     # already home: arrived at t = 0, as in 2D
+            if tuple(scenario.starts[n]) == tuple(scenario.goals[n]):
+                self.robot[n].arrival = 0.0
         self.done, self.failure = False, None
         self.min_sep_m, self.min_wall_m = math.inf, math.inf
         self.violations, self.contacts, self.estops = 0, 0, 0

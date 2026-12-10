@@ -46,6 +46,16 @@ def test_cbs_adg_runs_the_plan_safely():
     assert not c.log.of_type("adg_mismatch")
 
 
+def test_a_robot_starting_at_its_goal_counts_as_arrived_at_zero():
+    g = grid()
+    scenario = _scenario({"A": (15, 10), "B": (8, 14), "C": (17, 13)}, {"A": (8, 14), "B": (15, 10), "C": (17, 13)})
+    for method in ("cbs_adg", "rule"):
+        dispatch, _ = rx.make_dispatch(g, scenario, method)
+        m = drive(rx.Controller(g, scenario, dispatch), KinematicWorld(g, scenario)).metrics()
+        assert m["success"] and m["moves"]["C"] == 0, (method, m)
+        assert m["makespan_exec_s"] > 0 and m["soc_exec_s"] >= m["makespan_exec_s"]
+
+
 def test_delay_slows_the_robot_for_delta_k_steps():
     g = grid()
     scenario = _scenario(*CASE, [DelayEvent("B", 0, 2, 0.5)])
