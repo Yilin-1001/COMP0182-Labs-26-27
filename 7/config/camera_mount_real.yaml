@@ -1,0 +1,15 @@
+# Where the camera sits on the REAL robot, relative to <robot>/base_link.
+#
+# The robots' description (robot_state_publisher) has no camera frame, but the images are
+# stamped <robot>/camera_optical_frame. Without that frame in TF the blind search cannot
+# place a sign on the map and drops every detection. make decode (USE_SIM_TIME=false)
+# publishes base_link -> camera_link -> camera_optical_frame from these numbers.
+#
+# Measure them on your robot: they set where each sign lands on the map.
+
+# camera lens centre from base_link, in metres: forward, left, up (SIM: 0.075, 0, 0.15)
+xyz_m: [0.075, 0.0, 0.15]
+
+# camera mounting angles in degrees: roll (clockwise as seen from behind the robot
+# is positive), pitch (lens tilted down is positive), yaw (lens turned left is positive)
+rpy_deg: [0.0, 0.0, 0.0]
