@@ -65,6 +65,7 @@ def _launch_nodes(context):
         (burger / "models/turtlebot3_burger/model.sdf").read_text(),
         (burger / "urdf/turtlebot3_burger.urdf").read_text(), name,
         camera_transport=camera_transport,
+        camera_fps=float(LaunchConfiguration("camera_fps").perform(context)),
     )
     world = assets.add_markers(world_path.read_text(), geometry, task, lab_dir / "models")
     model_dir = tempfile.TemporaryDirectory(prefix=f"{name}_")
@@ -131,6 +132,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "camera_transport", default_value="h264", choices=["raw", "h264"],
             description="Gazebo camera output, decoded in RViz when using H.264",
+        ),
+        DeclareLaunchArgument(
+            "camera_fps", default_value="15",
+            description="Gazebo camera frame rate (simulation time); make sim passes CAMERA_FPS",
         ),
         DeclareLaunchArgument(
             "arena", default_value=os.environ.get("ARENA", "") or "practice",

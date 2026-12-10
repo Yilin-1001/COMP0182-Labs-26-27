@@ -67,6 +67,8 @@ class SimAssetTests(unittest.TestCase):
         sensor = root.find("model/link[@name='camera_link']/sensor")
         self.assertEqual(sensor.get("type"), "camera")
         self.assertEqual(sensor.findtext("update_rate"), "15")
+        sdf, _ = assets.prepare_robot(STOCK_SDF, STOCK_URDF, "tb_alpha", camera_fps=8)
+        self.assertEqual(ET.fromstring(sdf).find(".//sensor[@name='lab7_rgb']/update_rate").text, "8")
         self.assertEqual(sensor.findtext("camera/image/width"), "640")
         self.assertEqual(sensor.findtext("camera/image/height"), "480")
         self.assertEqual(sensor.findtext("camera/image/format"), "R8G8B8")

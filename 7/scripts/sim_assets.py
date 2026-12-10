@@ -113,13 +113,15 @@ def _tiny_inertia(link, mass):
         child(inertia, name, 0)
 
 
-def prepare_robot(sdf_xml, urdf_xml, robot_name, *, camera_transport="raw"):
+def prepare_robot(sdf_xml, urdf_xml, robot_name, *, camera_transport="raw", camera_fps=15):
     """Return an augmented SDF and URDF; existing robot collision shapes stay intact."""
     if not re.fullmatch(r"tb_[A-Za-z0-9_]+", robot_name):
         raise ValueError("robot_name must be the full tb_<NAME> namespace")
 
     if camera_transport not in ("raw", "h264"):
         raise ValueError("camera_transport must be raw or h264")
+    if not 0 < float(camera_fps) <= 60:
+        raise ValueError("camera_fps must be in (0, 60]")
 
     sdf, urdf = ET.fromstring(sdf_xml), ET.fromstring(urdf_xml)
     model = sdf.find("model")
@@ -169,7 +171,7 @@ def prepare_robot(sdf_xml, urdf_xml, robot_name, *, camera_transport="raw"):
     _tiny_inertia(camera_link, 0.001)
     sensor = child(camera_link, "sensor", name="lab7_rgb", type="camera")
     child(sensor, "always_on", "true")
-    child(sensor, "update_rate", 15)
+    child(sensor, "update_rate", numbers([float(camera_fps)]) if float(camera_fps) % 1 else int(camera_fps))
     child(sensor, "visualize", "false")
     camera = child(sensor, "camera")
     child(camera, "horizontal_fov", numbers([CAMERA_HFOV]))

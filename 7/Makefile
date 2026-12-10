@@ -1,7 +1,7 @@
 -include .env
 
 # record caller origins before assigning defaults
-$(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL CAMERA_TOPIC START SEED BLIND_CONFIG NAV_TUNING,\
+$(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL CAMERA_TOPIC START SEED BLIND_CONFIG NAV_TUNING CAMERA_FPS,\
   $(eval ENV_ORIGIN_$(name) := $(origin $(name))))
 
 ##@ Variables
@@ -27,6 +27,8 @@ export CAMERA_TOPIC ?=
 export START ?= A
 ## Seed for START=random or hidden (empty: a new one each launch)
 export SEED ?=
+## SIM camera frame rate (the course default is 15; 8 is about what the real robot delivers)
+export CAMERA_FPS ?= 8
 ## Blind-search settings file (empty: blind/config.yaml, or blind/config_real.yaml for ARENA=real)
 export BLIND_CONFIG ?=
 ## Nav2 tuning file (empty: config/nav_tuning.yaml, or config/nav_tuning_real.yaml for ARENA=real)
@@ -37,7 +39,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 # configuration: .env, shell, defaults
-DEFAULT_VARS := USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL START
+DEFAULT_VARS := USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL START CAMERA_FPS
 CONFIG_VARS := ROBOT_NAME ROS_DOMAIN_ID $(DEFAULT_VARS) CAMERA_TOPIC SEED BLIND_CONFIG NAV_TUNING
 
 # mast-head
@@ -106,9 +108,9 @@ build: mast-head ## Build the Humble planner, mission and RViz display
 	    --packages-up-to planner mission encoded_stream_rviz
 
 ##@ Simulation and navigation
-sim: ## Start Gazebo in simulation time (START=random or hidden; ARENA=real for the real-size arena)
+sim: ## Start Gazebo in simulation time (START=random or hidden; ARENA=real for the real-size arena; CAMERA_FPS, default 8)
 	@$(ROS_BASE) exec ros2 launch ./launch/sim.launch.py "robot_name:=$$ROBOT_NAME" "gui:=$$GUI" \
-		"arena:=$$ARENA" "start:=$${START:-A}" $${SEED:+"spawn_seed:=$$SEED"}
+		"arena:=$$ARENA" "start:=$${START:-A}" $${SEED:+"spawn_seed:=$$SEED"} "camera_fps:=$${CAMERA_FPS:-8}"
 
 localise: ## Start the supplied map and AMCL
 	@$(ROS_BASE) exec ros2 launch ./launch/amcl.launch.py "robot_name:=$$ROBOT_NAME" "map_file:=$$MAP" "use_sim_time:=$$USE_SIM_TIME" "seed_start:=$$USE_SIM_TIME" "arena:=$$ARENA"
