@@ -6,3 +6,7 @@
   ros__parameters:
     update_min_d: 0.03
     update_min_a: 0.05
+    # Nav2's default sigma_hit 0.2 m barely separates 5 cm errors (a beam's likelihood changes
+    # by ~4 %); 0.05 m cut the F1 row-5 bias from -4.4 to -0.9 cm and the p95 error from 6.5 to
+    # 3.5 cm in the same Gazebo runs (PLAN step 6).
+    sigma_hit: 0.05
