@@ -1,0 +1,39 @@
+{
+ "config": {
+  "ticks": 1000000,
+  "gamma": 0.99,
+  "lr": 0.0005,
+  "batch": 128,
+  "buffer": 200000,
+  "tau": 0.005,
+  "eps_start": 1.0,
+  "eps_end": 0.05,
+  "eps_fraction": 0.4,
+  "warmup": 5000,
+  "grad_clip": 10.0,
+  "hidden": 128,
+  "eval_every": 20000,
+  "shaping": true,
+  "delay_probability": 0.5,
+  "seed": 0,
+  "device": "cuda",
+  "workers": 6
+ },
+ "git_commit": "84d7a78f865e9244b6f3ada9aa70855c514da5b1",
+ "map_sha256": "4ce6628b7e345ea8b60bba0d6ca86e339fed17f55959bac5656ea5e9b6096351",
+ "validation": 150,
+ "best": {
+  "n": 300,
+  "success": 295,
+  "success_rate": 0.9833,
+  "soc_mean": 60.166,
+  "makespan_mean": 23.051,
+  "failures": {
+   "timeout": 5
+  },
+  "tick": 980000
+ },
+ "ticks": 1000000,
+ "episodes": 29644,
+ "elapsed_s": 2374.6
+}
