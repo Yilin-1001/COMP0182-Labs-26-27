@@ -41,3 +41,13 @@ class EncodedCameraTests(unittest.TestCase):
         self.assertIsNone(ET.fromstring(sdf).find(".//sensor[@type='camera']"))
         displays = rviz_configuration(LAB, {"A": "tb_ada"})["Visualization Manager"]["Displays"]
         self.assertFalse(any(d["Class"] == "encoded_stream_rviz/CameraStream" for d in displays))
+
+    def test_ground_truth_plugin(self):
+        sdf, _ = prepare_robot(SDF, URDF, "tb_ada")
+        plugin = ET.fromstring(sdf).find(".//plugin[@filename='libgazebo_ros_p3d.so']")
+        self.assertEqual(plugin.findtext("ros/namespace"), "/tb_ada")
+        self.assertEqual(plugin.findtext("ros/remapping"), "odom:=ground_truth")
+        self.assertEqual(plugin.findtext("frame_name"), "world")
+        self.assertEqual(plugin.findtext("body_name"), "base_link")
+        drive = ET.fromstring(sdf).find(".//plugin[@filename='libgazebo_ros_diff_drive.so']")
+        self.assertEqual(drive.findtext("odometry_source"), "0")

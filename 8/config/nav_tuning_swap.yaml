@@ -1,6 +1,24 @@
 # Challenge 2 (docs/SPEC.md §6.3): Lab 7's real-arena tuning (../7/config/nav_tuning_real.yaml)
-# with the goal tolerance lowered to 0.05 m, so an arrival can be confirmed within 6 cm of
-# the cell centre. Keep the other values in step with Lab 7's file.
+# with two changes for 15 cm grid edges; keep the other values in step with Lab 7's file.
+# - goal_position_tolerance_m 0.03 (Lab 7: 0.08): approaching from behind, the robot stops
+#   at the edge of the tolerance, and an arrival must be confirmed within 6 cm of the centre.
+# - approach_slowdown_m 0.05 (Nav2 default 0.6): with the default, every point of a 15 cm path
+#   is "near the goal", so the robot crawls at the minimum approach speed and a 20 %
+#   SpeedLimit (the injected delay) changes nothing.
+# - local_costmap_resolution_m 0.01 (0.025), local_costmap_size_m 1 (3; whole metres; keeps the 1 cm map
+#   cheap enough for three robots) and rotate_min_angle_rad 0.15 (0.785): in
+#   0.175-0.205 m cells a turn must finish in place; at the default angle the robot arcs the
+#   last 45 degrees at its minimum speed, drifts ~3 cm and trips the controller's collision
+#   check, which a coarser costmap trips sooner (PLAN G6).
+# - goal_heading_tolerance_rad 3.14 (0.15): an arrival is a position (SPEC §6.3); turning to
+#   a final heading 3 cm from the goal made AMCL updates push the robot in and out of the
+#   position tolerance, and it rocked there until the progress checker aborted.
+# - progress_timeout_s 20 (10): a 180 degree turn in place at 0.5 rad/s, with the 0.5 rad/s^2
+#   acceleration limit, takes about 10 s without moving 5 cm, so the default aborted it.
+# - controller_collision_check false (Nav2: true): single noisy laser hits in a 1 cm costmap
+#   stopped turns in 0.175 m corner cells. The collision monitor (raw scan points, more than
+#   3 needed) stays on as the low-level safety layer (SPEC §6.4); robot spacing is the
+#   executor's job.
 
 # Nav2 tuning for the real-size arena (ARENA=real; make nav, make blind).
 # Same keys as config/nav_tuning.yaml, sized for 0.5 m doorways and a 0.5 m room.
@@ -40,10 +58,32 @@ path_lookahead_m: 0.25
 goal_position_tolerance_m: 0.03
 
 # allowed heading error at the goal in radians
-goal_heading_tolerance_rad: 0.15
+goal_heading_tolerance_rad: 3.14
 
 # the controller and collision monitor footprint: the Burger's outline (x -0.102..0.038,
 # y +-0.089 around base_footprint) plus about 0.01 m; the planner keeps the square above
 footprint_front_m: 0.05
 footprint_rear_m: 0.115
 footprint_half_width_m: 0.1
+
+# distance before the end of a path at which the controller starts slowing down
+# larger values give gentler arrivals but slower short moves
+approach_slowdown_m: 0.05
+
+# side of the controller's rolling local costmap in whole metres
+# larger windows see further but cost more CPU at a fine resolution
+local_costmap_size_m: 1
+
+# cell size of the controller's local costmap in metres
+# smaller cells make the collision check of the robot outline less conservative, at more CPU
+local_costmap_resolution_m: 0.01
+
+# heading error in radians above which the controller turns on the spot before driving
+# smaller values give straighter moves on short grid edges
+rotate_min_angle_rad: 0.15
+
+# whether the controller checks its own costmap for collisions along the path
+controller_collision_check: false
+
+# seconds the controller may stay within 5 cm of one spot before it aborts
+progress_timeout_s: 20.0

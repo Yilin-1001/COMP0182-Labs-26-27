@@ -288,6 +288,12 @@ class CbsPlanner:                          # 离线
 - 用 Lab 7 的 `5 cm` 地图时，A 停在 (8,6) 后原地掉头被 RPP 判"collision ahead"中止：AMCL 与 Gazebo 真值差约 `6 cm`，车又停在目标前约 `7 cm`。改为 `1 cm` 定位地图（`marl_swap/loc_map.py` → `maps/arena_real_1cm.yaml`）和到点容差 `0.03 m`（`config/nav_tuning_swap.yaml`）后，A 在 (6,18)↔(8,6) 往返 28 条边全部成功，单边 `4.2–11.9 s`，到点误差 ≤ `3.7 cm`，终点 AMCL 与真值差约 `2 cm`。
 - 三车 Nav2 同时启动时偶发生命周期服务应答丢失（某车卡在 Configuring/Activating）。`navigation.launch.py` 增加 `robot_stagger_s`（默认 0），`ARENA=real` 时 `STAGGER=8`，三车依次启动。
 
+**G4–G6 结果（2026-12-10）**：
+- G4：`scripts/sim_assets.py` 为每台车加 p3d 插件（`30 Hz`、无噪声，`/<robot>/ground_truth`），三车真值与 `gz model -p` 一致；`make check` 中新增插件测试。
+- G5：`ros_tools drive --speed-limit 20` 下 A 跑 6 条边，峰值 `0.030 m/s`（不限速时 `0.15 m/s`），结束时发 `0` 恢复。此前所有边都只以 `0.03 m/s` 行驶，原因是 RPP 的 `approach_velocity_scaling_dist` 默认 `0.6 m`，整条 15 cm 路径都在减速区内；调为 `0.05 m`。
+- G6：门道内原地转向先后出现三种中止：① RPP 前向碰撞检查在 `2.5 cm` 局部代价图上误判；② 默认 45° 以下边走边转，车偏出约 `3 cm`；③ 原地掉头 180° 约 `10 s`，超过进度检查的 `10 s`。对应调参见 SPEC §6.2（`nav_tuning_swap.yaml`，新键在 `nav.launch.py` 中有默认值，Lab 8 默认行为不变）。AMCL 观测模型调参（`sigma_hit 0.05` 等）实测比默认差（终点误差中位数 `2.8–5.3 cm` 对 `2.0–3.4 cm`），保持默认，`AMCL_PARAMS` 入口保留给实机。
+- 最终标定：三车同时各跑一条路线，70 条边全部成功（含 30 条最紧边）；A、C 先后通过同一段最紧走廊，31 条边全部成功。$T_{\text{step}} = 4.3\ \text{s}$，误差数据见 SPEC §6.6。结果文件（`results/` 不入库）在 `results/challenge2/drive/g6_v4_*.json`、`g6_pair_*.json`、`g5_speed20_A.json`。
+
 **原则**：所有改动保持向后兼容（默认参数下行为与原 Lab 8 相同），`make check` 和 Lab 8 Task 1 的演示命令仍可用。
 
 **完成标准**：G1–G6 全部通过，标定得到的 $T_{\text{step}}$ 回填 SPEC 的预设值。

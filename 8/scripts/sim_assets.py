@@ -9,6 +9,7 @@ from pathlib import Path
 CAMERA_XYZ = (0.075, 0.0, 0.15)
 OPTICAL_RPY = (-math.pi / 2, 0.0, -math.pi / 2)
 CAMERA_HFOV = math.pi / 3
+GROUND_TRUTH_HZ = 30
 
 
 def numbers(values):
@@ -72,6 +73,18 @@ def prepare_robot(sdf_xml, urdf_xml, robot_name, *, camera_enabled=False):
         odometry = child(drive, "odometry_source")
 
     odometry.text = "0"
+    # Ground truth for evaluation only (Challenge 2, docs/SPEC.md §6): the robot's
+    # base_footprint pose in the Gazebo world frame, which is the map frame of the
+    # arena files. Localisation and control keep using encoder odometry and AMCL.
+    body = "base_footprint" if model.find("link[@name='base_footprint']") is not None else "base_link"
+    truth = child(model, "plugin", name="ground_truth", filename="libgazebo_ros_p3d.so")
+    ros = child(truth, "ros")
+    child(ros, "namespace", f"/{robot_name}")
+    child(ros, "remapping", "odom:=ground_truth")
+    child(truth, "body_name", body)
+    child(truth, "frame_name", "world")
+    child(truth, "update_rate", GROUND_TRUTH_HZ)
+    child(truth, "gaussian_noise", 0.0)
     for sensor in model.iter("sensor"):
         if sensor.get("type") in ("ray", "gpu_ray"):
             visible = sensor.find("visualize")

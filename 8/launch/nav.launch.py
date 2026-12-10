@@ -27,6 +27,10 @@ def _nodes(context):
     override = context.launch_configurations.get("tuning_file", "").strip()
     tuning_file = Path(override).expanduser().resolve() if override else config / "nav_tuning.yaml"
     tuning = yaml.safe_load(tuning_file.read_text())
+    # optional switch: the controller's own costmap collision check (Nav2 default on)
+    collision_check = tuning.pop("controller_collision_check", True) if isinstance(tuning, dict) else True
+    if type(collision_check) is not bool:
+        raise ValueError(f"{tuning_file.name}: controller_collision_check must be true or false")
     if not isinstance(tuning, dict) or any(
         type(value) not in (int, float) or not math.isfinite(value) or value <= 0
         for value in tuning.values()
@@ -67,7 +71,20 @@ def _nodes(context):
         SetLaunchConfiguration("lab_config_dir", str(config / "static")),
         SetLaunchConfiguration("collision_footprint", footprint),
         SetLaunchConfiguration("planner_footprint", square),
+        SetLaunchConfiguration("controller_collision_check", str(collision_check).lower()),
     ]
+    # optional: where RegulatedPurePursuit starts slowing for the end of the path; on
+    # 15 cm grid edges Humble's 0.6 m default keeps the robot at its minimum approach speed
+    tuning.setdefault("approach_slowdown_m", 0.6)
+    # optional: the controller's collision check rasterises the outline on this grid
+    tuning.setdefault("local_costmap_resolution_m", 0.025)
+    tuning.setdefault("local_costmap_size_m", 3)
+    if type(tuning["local_costmap_size_m"]) is not int:
+        raise ValueError(f"{tuning_file.name}: local_costmap_size_m must be a whole number of metres")
+    # optional: heading error above which the controller turns in place before driving
+    tuning.setdefault("rotate_min_angle_rad", 0.785)
+    # optional: how long the controller may stay within 5 cm of one spot before it aborts
+    tuning.setdefault("progress_timeout_s", 10.0)
     actions.extend(SetLaunchConfiguration(key, str(value)) for key, value in tuning.items())
     actions.append(
         Node(

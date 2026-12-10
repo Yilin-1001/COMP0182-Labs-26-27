@@ -4,8 +4,12 @@
         Read the footprints, inflation radius and goal tolerance each robot has
         actually loaded (SPEC §2.4 start-up log) and compare them with the tuning file.
     python3 -m marl_swap.ros_tools drive --robot tb_lab8_a --cells 6,18 7,18 8,18 ...
+                                         [--speed-limit 20]
         Send one FollowPath goal per edge, wait for each, and record the duration,
         the result and the largest distance of base_footprint from the edge (TF).
+        With /<robot>/ground_truth (p3d, PLAN G4) also the true offset and arrival
+        error, the AMCL error on arrival and the robot's speed. --speed-limit publishes
+        a Nav2 SpeedLimit in percent first (PLAN G5) and clears it afterwards.
 """
 
 from __future__ import annotations
@@ -177,10 +181,30 @@ def edge_path(node, start_xy, end_xy, spacing=0.05):
     return path
 
 
-def drive(robot: str, cells: list[tuple[int, int]], grid: ArenaGrid, timeout: float = 60.0) -> dict:
+def _yaw(q) -> float:
+    return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+
+def set_speed_limit(node, publisher, percent: float, seconds: float = 1.0) -> None:
+    """Publish a percentage SpeedLimit for a while (0 clears it), so a late match still gets it."""
+    import rclpy
+    from nav2_msgs.msg import SpeedLimit
+
+    message = SpeedLimit(percentage=True, speed_limit=float(percent))
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        message.header.stamp = node.get_clock().now().to_msg()
+        publisher.publish(message)
+        rclpy.spin_once(node, timeout_sec=0.1)
+
+
+def drive(robot: str, cells: list[tuple[int, int]], grid: ArenaGrid, timeout: float = 60.0,
+          speed_limit: float | None = None) -> dict:
     import rclpy
     from action_msgs.msg import GoalStatus
     from nav2_msgs.action import FollowPath
+    from nav2_msgs.msg import SpeedLimit
+    from nav_msgs.msg import Odometry
     from rclpy.action import ActionClient
     from rclpy.parameter import Parameter
     from tf2_ros import Buffer, TransformListener
@@ -194,6 +218,15 @@ def drive(robot: str, cells: list[tuple[int, int]], grid: ArenaGrid, timeout: fl
     TransformListener(buffer, node)
     client = ActionClient(node, FollowPath, f"/{robot}/follow_path")
     clock = node.get_clock()
+    truth: dict = {}
+
+    def on_truth(message):
+        pose, twist = message.pose.pose, message.twist.twist
+        truth.update(xy=(pose.position.x, pose.position.y), yaw=_yaw(pose.orientation),
+                     speed=math.hypot(twist.linear.x, twist.linear.y))
+
+    node.create_subscription(Odometry, f"/{robot}/ground_truth", on_truth, 10)
+    limiter = node.create_publisher(SpeedLimit, f"/{robot}/speed_limit", 10)
 
     def now():
         return clock.now().nanoseconds / 1e9
@@ -208,13 +241,19 @@ def drive(robot: str, cells: list[tuple[int, int]], grid: ArenaGrid, timeout: fl
     if not client.wait_for_server(timeout_sec=20):
         raise RuntimeError(f"/{robot}/follow_path is not available; start make nav first")
     deadline = time.monotonic() + 20
-    while pose() is None and time.monotonic() < deadline:
+    while (pose() is None or not truth) and time.monotonic() < deadline:
         rclpy.spin_once(node, timeout_sec=0.1)
+    if speed_limit is not None:
+        set_speed_limit(node, limiter, speed_limit)
     edges = []
     for source, target in zip(cells, cells[1:]):
         a, b = grid.to_map(grid.center(source)), grid.to_map(grid.center(target))
         goal = FollowPath.Goal(path=edge_path(node, a, b), controller_id="FollowPath",
                                goal_checker_id="goal_checker")
+        heading = math.atan2(b[1] - a[1], b[0] - a[0])
+        turn = (None if "yaw" not in truth else
+                abs(math.degrees(math.remainder(heading - truth["yaw"], math.tau))))
+        true_worst, speeds, last_sample, trace = 0.0, [], None, []
         started = now()
         future = client.send_goal_async(goal)
         rclpy.spin_until_future_complete(node, future, timeout_sec=10)
@@ -230,8 +269,17 @@ def drive(robot: str, cells: list[tuple[int, int]], grid: ArenaGrid, timeout: fl
             if here is not None:
                 last = here
                 worst = max(worst, point_segment_distance(here, a, b))
+            if truth and truth.get("xy") is not last_sample:
+                last_sample = truth["xy"]
+                true_worst = max(true_worst, point_segment_distance(last_sample, a, b))
+                speeds.append(truth["speed"])
+                trace.append([round(now() - started, 3), *(round(v, 4) for v in last_sample),
+                              round(truth["yaw"], 4), round(truth["speed"], 4),
+                              *((round(v, 4) for v in here) if here else (None, None))])
         status = result.result().status if result.done() else None
         final = pose() or last
+        moving = [v for v in speeds if v > 0.02]
+        true_final = truth.get("xy")
         edges.append({
             "source": source, "target": target,
             "status": {GoalStatus.STATUS_SUCCEEDED: "succeeded", GoalStatus.STATUS_ABORTED: "aborted",
@@ -240,12 +288,22 @@ def drive(robot: str, cells: list[tuple[int, int]], grid: ArenaGrid, timeout: fl
             "max_offset_from_edge_m": round(worst, 4),
             "final_error_m": None if final is None else round(math.dist(final, b), 4),
             "edge_clearance_m": grid.edge_clearance_m.get(tuple(sorted((source, target)))),
+            "turn_deg": None if turn is None else round(turn, 1),
+            "true_max_offset_m": round(true_worst, 4) if true_final else None,
+            "true_final_error_m": round(math.dist(true_final, b), 4) if true_final else None,
+            "amcl_error_m": round(math.dist(final, true_final), 4) if true_final and final else None,
+            "peak_speed_mps": round(max(speeds), 4) if speeds else None,
+            "mean_moving_speed_mps": round(sum(moving) / len(moving), 4) if moving else None,
+            "trace": {"columns": ["t", "true_x", "true_y", "true_yaw", "speed", "tf_x", "tf_y"],
+                      "rows": trace},
         })
         if edges[-1]["status"] != "succeeded":
             break
+    if speed_limit is not None:
+        set_speed_limit(node, limiter, 0.0)
     node.destroy_node()
     rclpy.shutdown()
-    return {"robot": robot, "cells": cells, "edges": edges}
+    return {"robot": robot, "cells": cells, "speed_limit_percent": speed_limit, "edges": edges}
 
 
 def main() -> None:
@@ -257,6 +315,7 @@ def main() -> None:
     dv = sub.add_parser("drive")
     dv.add_argument("--robot", default="tb_lab8_a")
     dv.add_argument("--cells", nargs="+", required=True, help="i,j cells in order")
+    dv.add_argument("--speed-limit", type=float, help="percent of the normal speed (PLAN G5)")
     dv.add_argument("--out", type=Path)
     args = parser.parse_args()
 
@@ -284,11 +343,11 @@ def main() -> None:
     missing = [c for c in cells if c not in grid.cells]
     if missing:
         raise SystemExit(f"Cells outside V_main: {missing}")
-    report = drive(args.robot, cells, grid)
+    report = drive(args.robot, cells, grid, speed_limit=args.speed_limit)
     out = args.out or RESULTS / "drive" / f"{args.robot}_{int(time.time())}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=1))
-    print(json.dumps(report["edges"], indent=1))
+    print(json.dumps([{k: v for k, v in e.items() if k != "trace"} for e in report["edges"]], indent=1))
     print(f"saved {out}")
 
 

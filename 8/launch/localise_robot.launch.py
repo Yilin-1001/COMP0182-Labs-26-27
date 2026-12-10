@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from runpy import run_path
 
+import yaml
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
@@ -22,6 +23,16 @@ def localise_robot(context):
     config = Path(__file__).resolve().parents[1] / "config"
     helpers = run_path(str(Path(__file__).with_name("amcl.launch.py")))
     tuning = helpers["_tuning_parameters"](config / "amcl_tuning.yaml")
+    # optional Nav2 AMCL parameters applied after the tuning (Challenge 2: ARENA=real). Read
+    # into a dict: entries under the node's own name outrank a file's "/**" entries.
+    extra = LaunchConfiguration("amcl_params_file").perform(context).strip()
+    overrides = []
+    if extra:
+        document = yaml.safe_load(Path(extra).read_text())
+        try:
+            overrides = [dict(document["/**"]["ros__parameters"])]
+        except (KeyError, TypeError):
+            raise ValueError(f"{extra}: expected /**: ros__parameters: {{...}}") from None
     return [
         Node(
             package="nav2_amcl",
@@ -42,6 +53,7 @@ def localise_robot(context):
                     "initial_pose.y": y,
                     "initial_pose.yaw": yaw,
                 },
+                *overrides,
             ],
             output="screen",
             on_exit=helpers["_stop_session"],
@@ -70,5 +82,7 @@ def generate_launch_description():
         DeclareLaunchArgument("x", description="Initial map x in metres"),
         DeclareLaunchArgument("y", description="Initial map y in metres"),
         DeclareLaunchArgument("yaw", description="Initial map heading in radians"),
+        DeclareLaunchArgument("amcl_params_file", default_value="",
+                              description="Nav2 AMCL parameters applied after amcl_tuning.yaml"),
         OpaqueFunction(function=localise_robot),
     ])

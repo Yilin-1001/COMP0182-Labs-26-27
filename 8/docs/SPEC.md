@@ -1,4 +1,4 @@
-# COMP0182 Coursework Challenge 2 — 3-Robot Multi-Agent Swapping Specification (v1.6)
+# COMP0182 Coursework Challenge 2 — 3-Robot Multi-Agent Swapping Specification (v1.7)
 
 > **目标**：在接近真实物理尺度的 `arena_real` 场地中，实现 **3 台 TurtleBot3 Burger** 在共享地图下的安全、高效位置交换。工程上严格遵循 **Baseline-First（先基线、后算法）** 的对照路线：**先完整跑通并冻结 Lab 8 原版 CBS Baseline（经 ADG 执行）及最短路规则放行消融基线在 2D 与 Gazebo 中的全部结果，再在同一套网格、同一批冻结测试集、同一个统一异步执行器上开发、训练共享参数 Double DQN + VDN 算法**，形成同口径对比，为 Coursework Challenge 2 报告提供实验基础。
 >
@@ -13,6 +13,7 @@
 | v1.4 | 2026-12-09 | 与 Gemini 讨论定稿的初版：15 cm 网格、CBS / 规则放行 / 共享 DQN+VDN 三方对照、mid-edge 延迟模型 |
 | v1.5 | 2026-12-09 | 经 Claude 与 Codex 两轮审查后修订：① 足迹数值按实读配置重写，统一以 `base_footprint` 为参考点，区分三种足迹；② 双足迹移植列为阶段 A 必做；③ CBS 经 ADG（足迹推广）执行；④ 三方共用"同步判合法、异步统一执行"的执行器，删除整门互斥锁，改为动作级占用与 ≥ 0.34 m 实测释放；⑤ 观测改为 88 维，在途车保留在 VDN 求和中；⑥ 新增独立核心场景 H（M1 自动搜索并冻结）；⑦ 新增验证集、可解性见证、无进展失败、截断处理；⑧ 删除 S1-Fixed；⑨ 测试集、超时、延迟、车距、统计等给出首轮预设值；⑩ 实机相关内容推迟到阶段 C |
 | v1.6 | 2026-12-09 | G3 实测后修订：① AMCL 与代价图改用同一砖块布局按 `1 cm` 渲染的定位地图 `8/maps/arena_real_1cm.yaml`（Lab 7 的 `5 cm` 地图按"像素与砖块重叠即占据"栅格化，墙面最多外移一个像素，AMCL 因此偏差约 `4–6 cm`，超过最紧边 `2.3 cm` 余量）；`arena_grid` 仍由 `5 cm` 地图生成（膨胀后的墙使间隙偏保守）；② Nav2 调参改用 `8/config/nav_tuning_swap.yaml`（Lab 7 实机调参，仅 `xy_goal_tolerance` 改为 `0.03 m`，原 `0.05 m` 时车从后方接近总停在目标前约 `5 cm`） |
+| v1.7 | 2026-12-10 | G4–G6 实测后修订：① p3d 真值插件 `30 Hz`，话题 `/<robot>/ground_truth`；② `nav_tuning_swap.yaml` 增加 6 项控制器调参（§6.2），使 15 cm 边能以约 `0.15 m/s` 行驶、门道内原地转向不中止；③ AMCL 保持 Nav2 默认参数（调过的观测模型实测更差）；④ $T_{\text{step}}$ 由预设 `3.0 s` 改为实测 `4.3 s`；⑤ 记录真值到点误差（§6.6） |
 
 ---
 
@@ -308,6 +309,13 @@ flowchart LR
   - 全局代价图使用半宽 `0.15 m` 的方形（`planner_footprint`）；
   - 局部控制器与 collision monitor 使用 `nav_tuning_real.yaml` 中的非对称轮廓（`collision_footprint`：前 `0.05`、后 `0.115`、半宽 `0.10`）；
   - 调参文件改为可选择 `nav_tuning_real.yaml`。
+- **G5/G6 实测后的控制器调参**（`8/config/nav_tuning_swap.yaml`，括号内为 Nav2 Humble 默认值；默认调参文件下行为不变）：
+  - `approach_slowdown_m 0.05`（`0.6`）：RPP 在离路径终点该距离内减速，默认值下每条 15 cm 边全程只有最低接近速度 `0.03 m/s`；
+  - 局部代价图 `1 m × 1 m`、分辨率 `1 cm`（`3 m`、`2.5 cm`）：在 `17.5–20.5 cm` 墙距下按 `2.5 cm` 栅格化的轮廓会误判压墙；
+  - `rotate_min_angle_rad 0.15`（`0.785`）：默认值下最后 45° 边走边转，车偏出约 `3 cm`；
+  - `goal_heading_tolerance_rad 3.14`：到达只看位置（§6.3），终点不再原地对朝向；
+  - `controller_collision_check false`：RPP 自带的前向碰撞检查在门道内原地转向时误判，避碰由 collision monitor 与执行器负责；
+  - `progress_timeout_s 20`（`10`）：`0.5 rad/s`、角加速度 `0.5 rad/s²` 时原地掉头 180° 约需 `10 s`，默认值会判"未取得进展"中止。
 - 启动时记录三台车各自实际加载的足迹（§2.4）。
 
 ### 6.3 反馈、到达与释放判据
@@ -325,7 +333,7 @@ flowchart LR
 
 ### 6.5 Gazebo 延迟注入
 - 向 `/<robot>/speed_limit` 发布 `nav2_msgs/SpeedLimit`，`percentage = true`、`speed_limit = 20.0`，持续 $\Delta t = \Delta k \times T_{\text{step}}$，然后发 `speed_limit = 0.0` 恢复（`0.0` 在 Nav2 中表示不限速，**不能用来停车**）。
-- $T_{\text{step}}$ 首轮预设为 3.0 s，实测平均每步耗时后更新。
+- $T_{\text{step}} = 4.3\ \text{s}$（G6 实测：70 条边平均 `4.25 s`；直行边中位数 `1.55 s`，需原地转向的边中位数 `8.8 s`、最长 `9.8 s`）。
 - 记录实际触发时刻和实际减速时长，便于解释各方法的延迟结果。
 - 核心场景 H 在冻结的触发边与触发进度处注入。
 
@@ -334,6 +342,7 @@ flowchart LR
 - **控制与评测分离**：控制环路只用 AMCL/TF 位姿；安全指标用真值位姿计算，从而量化定位误差消耗了多少安全余量。
 - **真值指标**：三对车的中心距（`d_AB`、`d_AC`、`d_BC`）；实际车体轮廓（§2.4）到 `arena_real.json` 墙体矩形的最小距离；接触判定。
 - **最紧路段标定**：运行完整对比实验前，先在 Gazebo 中测量单车及双车通过最紧 `17.5 cm` 边时的横向跟踪误差与 AMCL 误差，决定是否需要调整 `path_lookahead_m` 或限速；同时测量 $T_{\text{step}}$。
+- **标定结果（G6，2026-12-10）**：三车同时各跑一条路线，共 70 条边全部成功，其中 30 条为最紧 `17.5 cm` 边；另有两车先后通过同一段最紧走廊。终点 AMCL 与真值差中位数 `2.3 cm`；真值到点误差中位数 `2.9 cm`、最大 `7.7 cm`。两车相向时，各自 `7.7 cm` 的到点误差会超过 §2.4 的 `min_sep` 余量（`3.5 cm`），因此车距安全以真值中心距监控（§6.3）为准，不以名义格心距离为准。
 
 ### 6.7 阶段 C 待办（暂缓）
 - 实测地图的 `(tx, ty, θ)` 标定：长直墙定 θ，`[0, 0.15 m)` 子格平移搜索对齐窄门（优先全房连通，其次最窄门口净空最大）。

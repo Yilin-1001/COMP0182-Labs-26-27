@@ -84,7 +84,7 @@ def simulation(lab_dir, robots, world_file=""):
     ]
 
 
-def localisation(robots, map_file, stagger_s=0.0):
+def localisation(robots, map_file, stagger_s=0.0, amcl_params_file=""):
     """Publish the arena map once and localise each robot against it."""
     stop_session = run_path(str(Path(__file__).with_name("amcl.launch.py")))["_stop_session"]
     return [
@@ -114,7 +114,8 @@ def localisation(robots, map_file, stagger_s=0.0):
             output="screen",
             on_exit=stop_session,
         ),
-        *robot_launches("localise_robot.launch.py", robots, stagger_s=stagger_s),
+        *robot_launches("localise_robot.launch.py", robots, stagger_s=stagger_s,
+                        amcl_params_file=amcl_params_file),
     ]
 
 
@@ -162,7 +163,8 @@ def launch_component(context):
         check_master_available()
         actions = simulation(lab_dir, robots, LaunchConfiguration("world_file").perform(context))
     elif component == "localise":
-        actions = localisation(robots, LaunchConfiguration("map_file").perform(context), stagger_s)
+        actions = localisation(robots, LaunchConfiguration("map_file").perform(context), stagger_s,
+                               LaunchConfiguration("amcl_params_file").perform(context))
     elif component == "nav":
         actions = robot_launches(
             "navigate_robot.launch.py", robots, with_pose=False, stagger_s=stagger_s,
@@ -194,6 +196,10 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "tuning_file", default_value="",
                 description="Nav2 tuning YAML; empty selects config/nav_tuning.yaml",
+            ),
+            DeclareLaunchArgument(
+                "amcl_params_file", default_value="",
+                description="Nav2 AMCL parameters applied after config/amcl_tuning.yaml",
             ),
             DeclareLaunchArgument(
                 "robot_stagger_s", default_value="0",

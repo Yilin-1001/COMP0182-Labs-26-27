@@ -17,6 +17,8 @@ ROBOTS ?=
 MAP ?= maps/arena.yaml
 WORLD ?=
 NAV_TUNING ?=
+# optional: a YAML of AMCL parameters (under "/**": ros__parameters) to override the defaults
+AMCL_PARAMS ?=
 STAGGER ?= 0
 CASE ?= config/endpoints.yaml
 RESULTS ?= results
@@ -115,7 +117,7 @@ sim rviz: mast-head require-overlay
 localise: mast-head require-sim
 	@$(ROS_BASE) exec ros2 launch ./launch/navigation.launch.py \
 	  "component:=localise" "map_file:=$(abspath $(MAP))" $(SIM_ARGS) \
-	  "robot_stagger_s:=$(STAGGER)"
+	  "robot_stagger_s:=$(STAGGER)" $(if $(AMCL_PARAMS),"amcl_params_file:=$(abspath $(AMCL_PARAMS))")
 
 nav: mast-head require-sim require-overlay
 	@$(ROS_OVERLAY) exec ros2 launch ./launch/navigation.launch.py \
