@@ -720,5 +720,21 @@ class DoorTests(unittest.TestCase):
             bearing = math.atan2(*(m - view)[::-1])
             self.assertLess(abs(wrap(bearing - math.atan2(-d.out[1], -d.out[0]))), math.radians(15))
 
+    @unittest.skipUnless(ARENA == "real", "SLAM maps recorded in the real-size SIM arena")
+    def test_slam_maps_give_only_real_doorways(self):
+        """SLAM maps from SIM runs (8 fps camera): LiDAR shadows leave pockets in room corners
+        and gaps in wall faces that pass the jamb test; only the 7 doorways (or, on a first
+        map, those already in view) may come out, each with a real room behind it."""
+        maps = np.load(Path(__file__).parent / "data" / "sim_slam_maps.npz")
+        for name in sorted(k for k in maps.files if not k.endswith(("_origin", "_doors"))):
+            ox, oy, res = maps[name + "_origin"]
+            grid = Grid(maps[name].astype(np.int16), float(res), float(ox), float(oy))
+            doors = detect_doors(grid, SimArena.doors)
+            self.assertEqual(len(doors), int(maps[name + "_doors"]),
+                             (name, [(np.round(d.mid, 2), round(d.width, 2), round(d.room_area, 3)) for d in doors]))
+            for d in doors:
+                self.assertGreater(d.room_area, 0.07, name)
+                self.assertGreater(d.width, 0.4, name)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -85,7 +85,7 @@ def door_settings(cfg: dict) -> DoorSettings:
         min_width=d["min_width"], max_width=d["max_width"], probe=d["probe"], open_jump=d["open_jump"],
         cluster_radius=d["cluster_radius"], closed_fraction=d["closed_fraction"],
         room_max_area=d["room_max_area"], room_max_depth=d["room_max_depth"], depth_margin=d["depth_margin"],
-        area_ratio=d["area_ratio"], room_min_area=c["room_min_area"],
+        area_ratio=d["area_ratio"], room_min_area=c["room_min_area"], room_min_depth=d["room_min_depth"],
         view_distances=tuple(d["view_distances"]), view_max_cost=cfg["room"]["view_max_cost"],
         match_radius=d["match_radius"], min_gain=d["min_gain"])
 

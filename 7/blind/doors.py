@@ -45,6 +45,7 @@ class DoorSettings:
     depth_margin: float = 0.3       # both sides open: the corridor side reaches this much further
     area_ratio: float = 2.0         # both sides closed: the room side must be this much smaller
     room_min_area: float = 0.2      # m^2: a closed room side smaller than this is a niche
+    room_min_depth: float = 0.25    # m: walls this close behind the line, or less room floor than its square: a corner
     view_distances: tuple = (0.35, 0.45, 0.25, 0.55)  # corridor-side stop from M, tried in order
     view_max_cost: int = 53         # 0..98 global costmap cost at the stop
     match_radius: float = 0.25      # same door across map updates (midpoint distance)
@@ -250,6 +251,33 @@ def _room_side(grid: Grid, a, b, mid, u, s: DoorSettings):
     return None
 
 
+def _corner(grid: Grid, a, b, room, out, s: DoorSettings, rays: int = 3) -> bool:
+    """The line cuts off a corner: right behind it, on the room side, there is mostly wall.
+
+    A doorway leads on: rays from across its line into the room run room_min_depth over
+    floor, or reach unmapped space (a room not seen yet). On a SLAM map, lines across a
+    room corner or across the gaps that LiDAR shadows leave in a wall face also pass the
+    jamb and side tests; behind them most rays meet a wall within a few cells (one may
+    slip through a shadow hole in that wall), or the floor behind them is a sliver along
+    unmapped space, less than a room_min_depth square. A room seen through its door from
+    the corridor shows more floor than that (SIM: 0.08 m^2 and up, slivers 0.04 at most).
+    """
+    if room.sum() * grid.resolution ** 2 < s.room_min_depth ** 2:
+        return True
+    step = 0.5 * grid.resolution
+    blocked = 0
+    for f in np.linspace(0.25, 0.75, rays):
+        p = a + f * (b - a)
+        for t in np.arange(step, s.room_min_depth, step):
+            ix, iy = grid.to_cell(*(p - t * out))
+            if not grid.inside(ix, iy) or grid.unknown[int(iy), int(ix)]:
+                break
+            if grid.occupied[int(iy), int(ix)]:
+                blocked += 1
+                break
+    return blocked > rays // 2
+
+
 def detect_doors(grid: Grid, s: DoorSettings, per_door: int = 16) -> list[Door]:
     """Doorways of the map, one per cluster of candidate lines.
 
@@ -257,7 +285,8 @@ def detect_doors(grid: Grid, s: DoorSettings, per_door: int = 16) -> list[Door]:
     the door line is the outermost: the one that leaves the most floor on the room side,
     i.e. that joins the two jambs' ends; among equally good ones the shortest. A door
     whose room lies inside another door's room (a step in an L-shaped room) is dropped:
-    the outer door's look covers it, and its stop would stand in that room.
+    the outer door's look covers it, and its stop would stand in that room. A line with
+    mostly wall or a sliver of floor right behind it is a cut-off corner (_corner).
     """
     res2 = grid.resolution ** 2
     doors = []
@@ -268,6 +297,8 @@ def detect_doors(grid: Grid, s: DoorSettings, per_door: int = 16) -> list[Door]:
             if side is None:
                 continue
             room, out, area, how = side
+            if _corner(grid, a, b, room, out, s):
+                continue
             rank = (round(area / (4 * res2)), -width)
             if best is None or rank > best[0]:
                 best = (rank, Door(a, b, mid, out, width, room, area, how))

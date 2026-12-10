@@ -39,6 +39,7 @@ doors:                                   # door-midpoint room looks (blind/doors
   room_max_depth: 2.4                    # (scale) no room floor is further from its door line
   depth_margin: 0.6                      # (scale) both sides open: the corridor reaches this much further
   area_ratio: 2.0                        # both sides closed: the room is this much smaller
+  room_min_depth: 0.5                    # (scale) cut-off corner, not a door: walls this close behind the line, or less floor than this squared
   min_gain: 2.0                          # look through a door unless its room is all seen (rays); a
                                          # room look needs room_look_min_gain (8): one look per door is cheap
   view_distances: [0.7, 0.9, 0.5, 1.1]   # (scale) stop on the door normal, corridor side
