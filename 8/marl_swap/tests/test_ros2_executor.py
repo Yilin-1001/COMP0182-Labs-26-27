@@ -85,6 +85,33 @@ def test_online_dispatch_offers_only_joint_actions_the_executor_accepts():
         assert c.core._check(moves) is None, joint
 
 
+def test_frozen_dqn_runs_safely_through_the_executor():
+    g = grid()
+    for delays in (None, [DelayEvent("B", 0, 3, 0.5)]):
+        scenario = _scenario(*CASE, delays)
+        dispatch, _ = rx.make_dispatch(g, scenario, "dqn")
+        c = drive(rx.Controller(g, scenario, dispatch), KinematicWorld(g, scenario))
+        m = c.metrics()
+        assert m["success"] and m["violations"] == 0 and m["contacts"] == 0, m
+        assert m["min_sep_m"] >= 0.34 and m["decision_ms_mean"] is not None
+
+
+def test_online_dispatch_counts_waits_in_t_step_periods():
+    g = grid()
+    scenario = _scenario(*CASE)
+
+    class Wait:
+        def decide(self, grid_, states, valid):
+            return next(j for j in valid if all(a.value == (0, 0) for a in j.values()))
+
+    dispatch = rx.OnlineDispatch(g, Wait(), "wait")
+    c = rx.Controller(g, scenario, dispatch, walls=[])
+    for t in (0.0, 2.0, 4.4, 9.0):
+        c.elapsed, dispatch.retry_at = t, 0.0
+        dispatch.requests(c)
+    assert {n: s.wait_steps for n, s in c.core.robots.items()} == {"A": 2, "B": 2, "C": 2}
+
+
 def test_delay_slows_the_robot_for_delta_k_steps():
     g = grid()
     scenario = _scenario(*CASE, [DelayEvent("B", 0, 2, 0.5)])

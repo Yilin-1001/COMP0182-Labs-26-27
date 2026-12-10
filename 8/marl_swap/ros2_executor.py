@@ -50,6 +50,7 @@ DEFAULT_DELAY_PROGRESS = 0.5       # as env_2d
 MAX_SPEED_MPS = 0.15               # nav_tuning_swap.yaml max_speed_mps
 NAV_RETRIES = 1                    # resend an edge once, then stop (SPEC §6.3 item 2)
 REQUEST_RETRY_S = 0.5
+DEFAULT_MODEL = Path(__file__).parent / "data" / "dqn_vdn_seed0.npz"
 EPISODE_LIMIT_S = 120 * T_STEP_S
 NO_PROGRESS_S = 60.0
 CM_SLOWDOWN_MPS = 0.005
@@ -201,9 +202,21 @@ class OnlineDispatch:
     def __init__(self, grid: ArenaGrid, policy: OnlinePolicy, method: str):
         self.grid, self.policy, self.method = grid, policy, method
         self.retry_at, self.decision_ms, self.shielded = 0.0, [], 0
+        self.idle_since: dict[str, float] = {}
+
+    def _count_waits(self, ctrl: Controller) -> None:
+        """wait_i of the DQN observation (SPEC §5.2): whole T_step periods a robot has stood
+        idle, the time counterpart of the 2D env's idle ticks."""
+        for name, state in ctrl.core.robots.items():
+            if state.status is Status.IDLE:
+                since = self.idle_since.setdefault(name, ctrl.elapsed)
+                state.wait_steps = int((ctrl.elapsed - since) / T_STEP_S)
+            else:
+                self.idle_since.pop(name, None)
 
     def requests(self, ctrl: Controller) -> list[dict[str, Move]]:
         states = ctrl.core.robots
+        self._count_waits(ctrl)
         if ctrl.elapsed < self.retry_at or not any(s.status is Status.IDLE for s in states.values()):
             return []
         valid = valid_joint_actions(self.grid, states, sweep_sep=ctrl.core.measured_sep)
@@ -528,10 +541,14 @@ def h_gates(paths: dict[str, list[Cell]], scenario: Scenario, blocked: Move) -> 
     return {("A", a): a_may_start, ("B", b): b_may_request}
 
 
-def make_dispatch(grid: ArenaGrid, scenario: Scenario, method: str, paths=None, gates: dict | None = None):
+def make_dispatch(grid: ArenaGrid, scenario: Scenario, method: str, paths=None, gates: dict | None = None,
+                  model: Path | None = None):
     """The dispatcher for a method; CBS plans here (once) unless paths are given."""
     if method == "rule":
         return OnlineDispatch(grid, RulePolicy(), "rule"), {}
+    if method == "dqn":
+        from marl_swap.dqn_vdn import DqnPolicy
+        return OnlineDispatch(grid, DqnPolicy.load(model or DEFAULT_MODEL), "dqn"), {}
     planner = CbsPlanner()
     info = {}
     if paths is None:
@@ -710,7 +727,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=("spawn-file", "run"))
     parser.add_argument("--scenario", type=Path, required=True)
     parser.add_argument("--id")
-    parser.add_argument("--method", choices=("cbs_adg", "follow", "rule"), default="cbs_adg")
+    parser.add_argument("--method", choices=("cbs_adg", "follow", "rule", "dqn"), default="cbs_adg")
+    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL, help="DQN weights for --method dqn")
     parser.add_argument("--no-delays", action="store_true")
     parser.add_argument("--grid", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--out", type=Path)
@@ -730,7 +748,9 @@ def main(argv: list[str] | None = None) -> int:
         paths = reference["paths"]
         if reference["blocked"] is not None and scenario.delays and use_delays:
             gates = h_gates(paths, scenario, reference["blocked"])
-    dispatch, info = make_dispatch(grid, scenario, args.method, paths, gates)
+    dispatch, info = make_dispatch(grid, scenario, args.method, paths, gates, args.model)
+    if args.method == "dqn":
+        log.meta["model"] = str(args.model)
     log.meta.update(method=args.method, scenario=scenario.id, platform="gazebo",
                     variant="delay" if use_delays and scenario.delays else "no_delay",
                     map_sha256=grid.meta.map_sha256, spec_version=SPEC_VERSION, git_commit=_git_commit(),
