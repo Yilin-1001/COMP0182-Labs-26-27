@@ -61,7 +61,7 @@ EXPLORE_REV := 326cf8a0b487c34246bb8f3326afbcd69576dc60
 EXPLORE_PATCH := $(abspath patches/explore_lite_viewpoints.patch)
 
 .PHONY: mast-head help require-robot require-sim build sim localise mapping nav \
-	rviz teleop pose explore mission check check-hardware blind blind-test arena
+	rviz teleop pose explore mission check check-hardware decode blind blind-test arena
 
 mast-head:
 	@printf '$(COLOUR_CYAN)==>$(COLOUR_RESET) Lab 7: ArUco Markers and CV\n'
@@ -151,6 +151,9 @@ mission: ## Run the autonomous marker mission with recorded poses
 		-r "__ns:=/$$ROBOT_NAME" -p "robot_name:=$$ROBOT_NAME" -p "use_sim_time:=$$USE_SIM_TIME"
 
 ##@ Blind search (Task 3 extension)
+decode: ## Decode the camera to /<robot>/camera/video_raw for make blind (RViz decodes its own copy)
+	@$(ROS_BASE) exec ros2 launch ./packages/camera_decoder/decode_camera.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME"
+
 blind: ## Find the signs without a map, read each entrance, park in the target room
 	@$(ROS_OVERLAY) exec python3 blind/blind_search.py --arena "$$ARENA" $${BLIND_CONFIG:+--config "$$BLIND_CONFIG"} --ros-args \
 		-p "robot_name:=$$ROBOT_NAME" -p "use_sim_time:=$$USE_SIM_TIME"
@@ -178,7 +181,7 @@ require-robot:
 require-sim:
 	@[[ "$$USE_SIM_TIME" == true && "$$ROS_LOCALHOST_ONLY" == 1 ]] || { printf 'For SIM, set USE_SIM_TIME=true and ROS_LOCALHOST_ONLY=1 in .env.\n' >&2; exit 2; }
 
-sim localise mapping nav rviz teleop pose explore mission check-hardware check: mast-head require-robot
+sim localise mapping nav rviz teleop pose explore decode mission check-hardware check: mast-head require-robot
 sim: require-sim
 
 ifeq ($(USE_SIM_TIME),true)
