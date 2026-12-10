@@ -623,11 +623,18 @@ class BlindSearch(Node):
 
     def phase_explore(self):
         m = self.cfg["mission"]
-        self.log("EXPLORE: spin at the start (four quarter turns)")
-        for quarter in range(4):
+        # look around in steps; REAL pauses after each so the camera sees every heading still
+        # (frames taken while turning are blurred, and on Wi-Fi the large ones get lost)
+        steps = max(1, round(360.0 / float(m.get("start_spin_step_deg", 90.0))))
+        pause = float(m.get("start_spin_dwell_s", 0.0))
+        self.log(f"EXPLORE: spin at the start ({steps} turns of {360.0 / steps:.0f} deg"
+                 f"{f', {pause:.1f} s still after each' if pause > 0 else ''})")
+        for step in range(steps):
             # Nav2's Spin can abort on a transient TF extrapolation just after start-up
-            if not (self.rotate_by(math.pi / 2) or self.rotate_by(math.pi / 2)):
-                self.get_logger().warning(f"Start spin: quarter {quarter + 1} did not complete")
+            if not (self.rotate_by(2 * math.pi / steps) or self.rotate_by(2 * math.pi / steps)):
+                self.get_logger().warning(f"Start spin: turn {step + 1} of {steps} did not complete")
+            if pause > 0:
+                self.dwell(pause)
         deadline = time.monotonic() + m["search_timeout_s"]
         blacklist, inspected, room_failures, failures = [], [], {}, 0
         while len(self.entrances) < len(self.key):

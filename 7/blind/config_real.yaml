@@ -82,6 +82,9 @@ mission:
   goal_timeout_s: 120
   max_failed_goals: 6
   dwell_s: 1.0                           # pause at each stop for fresh frames
+  start_spin_step_deg: 45                # start look-around in steps narrower than the 60 deg view
+  start_spin_dwell_s: 1.0                # still after each step: on Wi-Fi the frames taken while
+                                         # turning are few, blurred and lost (camera_decoder log)
   max_confirm_attempts: 2                # per sign: trips to its entrance before giving up
   confirm_frames: 3                      # consecutive fresh frames to accept a reading
   confirm_timeout_s: 10
