@@ -1,0 +1,8 @@
+# AMCL overrides for Challenge 2 (ARENA=real, AMCL_PARAMS): see docs/PLAN.md step 6.
+# Robots move 15 cm per edge; with Nav2's defaults (update_min_d 0.25 m, update_min_a 0.2 rad)
+# the filter rarely updates between edges and the pose rides on encoder odometry, which slips
+# on in-place turns: in scenario H the AMCL pose in room F1 drifted 5-6 cm toward the wall.
+/**:
+  ros__parameters:
+    update_min_d: 0.03
+    update_min_a: 0.05

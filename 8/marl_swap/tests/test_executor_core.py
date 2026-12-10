@@ -44,6 +44,15 @@ def test_release_needs_the_predicted_gap_to_reach_min_sep(gap, released):
             core.start("B")
 
 
+@pytest.mark.parametrize("gap, released", [(0.35, False), (0.3799, False), (0.38, True)])
+def test_localisation_margin_raises_the_measured_release_gap(gap, released):
+    """The ROS executor's margin (SPEC §4.2 item 4) applies to measured gaps only."""
+    core = ExecutorCore(GRID, states_at(GRID, {"A": (3, 5), "B": (0, 5)}), EventLog(), margin_m=0.04)
+    core.submit({"A": Move((3, 5), (4, 5)), "B": Move((0, 5), (1, 5))})
+    core.update_pose("A", (0.225 + gap, Y), 1.0)
+    assert (core.releasable() == ["B"]) is released
+
+
 def test_progress_is_the_clipped_projection():
     core, _ = _core({"A": (3, 5), "B": (8, 8)})
     core.submit({"A": Move((3, 5), (4, 5))})

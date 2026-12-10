@@ -67,11 +67,14 @@ def classify_pair(first: Move, second: Move, cell_m: float = 0.15, min_sep: floa
 
 class ExecutorCore:
     def __init__(self, grid: ArenaGrid, robots: dict[str, RobotState], log: EventLog,
-                 clock=lambda: 0.0):
+                 clock=lambda: 0.0, margin_m: float = 0.0):
         self.grid, self.robots, self.log = grid, robots, log
         self.clock = clock                       # only used to stamp log events
         self.leaders: dict[str, set[str]] = {}   # deferred follower -> robots it waits for
         self.min_sep = grid.meta.min_sep
+        # checks against measured poses (remaining sweeps, release) keep min_sep + margin_m:
+        # 0 in 2D; the ROS executor adds a localisation margin (SPEC §4.2 item 4)
+        self.measured_sep = self.min_sep + margin_m
 
     # ----------------------------------------------------------------- inputs
     def update_pose(self, name: str, xy: tuple[float, float], stamp: float) -> None:
@@ -163,7 +166,7 @@ class ExecutorCore:
     # ---------------------------------------------------------------- helpers
     def _clear_of(self, a, b, leader: str) -> bool:
         p, q = remaining_sweep(self.grid, self.robots[leader])
-        return segment_segment_distance(a, b, p, q) >= self.min_sep - EPS
+        return segment_segment_distance(a, b, p, q) >= self.measured_sep - EPS
 
     def _check(self, moves: dict[str, Move]) -> Violation | None:
         """Nominal check among the new moves and the robots standing still, then every new

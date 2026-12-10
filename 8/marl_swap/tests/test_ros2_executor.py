@@ -60,9 +60,12 @@ def test_delay_slows_the_robot_for_delta_k_steps():
 
 def test_scenario_h_with_fixed_requests_shows_the_slow_blocked_moving_pattern():
     g = grid()
-    scenario, paths = rx.load_scenario(DATA_DIR / "scenario_h.json")
-    dispatch, _ = rx.make_dispatch(g, scenario, "follow", paths)
-    c = drive(rx.Controller(g, scenario, dispatch), KinematicWorld(g, scenario))
+    scenario, ref = rx.load_scenario(DATA_DIR / "scenario_h.json")
+    gates = rx.h_gates(ref["paths"], scenario, ref["blocked"])
+    dispatch, _ = rx.make_dispatch(g, scenario, "follow", ref["paths"], gates)
+    # slow turns, as measured in Gazebo: the gates keep the pattern
+    c = drive(rx.Controller(g, scenario, dispatch),
+              KinematicWorld(g, scenario, turn={"A": 0.35, "B": 0.35, "C": 0.35}))
     m = c.metrics()
     assert m["success"] and m["violations"] == 0 and m["delays_fired"] == 1, (m, c.log.of_type("estop"))
     (on,), (off,) = c.log.of_type("delay_on"), c.log.of_type("delay_off")

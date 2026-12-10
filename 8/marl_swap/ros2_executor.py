@@ -43,6 +43,7 @@ TF_STALE_S, ODOM_STALE_S = 1.0, 0.5
 STARTUP_GRACE_S = 5.0
 ARRIVAL_RADIUS_M = 0.06            # SPEC §6.3 item 2
 ESTOP_M = 0.3048                   # two controller circumcircles touching
+LOCALISATION_MARGIN_M = 0.04       # added to min_sep against measured poses (G6: AMCL error median 2.3 cm)
 SETTLE_LINEAR, SETTLE_ANGULAR, SETTLE_S = 0.01, 0.05, 1.0
 DELAY_PERCENT_RANGE = (2.0, 20.0)
 DEFAULT_DELAY_PROGRESS = 0.5       # as env_2d
@@ -52,6 +53,7 @@ REQUEST_RETRY_S = 0.5
 EPISODE_LIMIT_S = 120 * T_STEP_S
 NO_PROGRESS_S = 60.0
 CM_SLOWDOWN_MPS = 0.005
+TRACE_PERIOD_S = 0.2
 BODY = ((0.038, 0.089), (0.038, -0.089), (-0.102, -0.089), (-0.102, 0.089))   # SPEC §2.4
 
 
@@ -159,7 +161,9 @@ class FollowDispatch:
 
     method = "follow"
 
-    def __init__(self, grid: ArenaGrid, paths: dict[str, list[Cell]], pace_s: float = T_STEP_S):
+    def __init__(self, grid: ArenaGrid, paths: dict[str, list[Cell]], pace_s: float = T_STEP_S,
+                 gates: dict | None = None):
+        self.gates = gates or {}                 # (robot, move index) -> condition(ctrl, self)
         self.nodes = plan_moves(paths)
         self.moves = {n: [node.move for node in nodes] for n, nodes in self.nodes.items()}
         self.next = {n: 0 for n in self.moves}
@@ -171,7 +175,8 @@ class FollowDispatch:
         for name in sorted(self.moves):
             state, k = ctrl.core.robots[name], self.next[name]
             if (state.status is Status.IDLE and k < len(self.moves[name])
-                    and ctrl.elapsed >= max(self.retry_at[name], (self.nodes[name][k].step - 1) * self.pace_s)):
+                    and ctrl.elapsed >= max(self.retry_at[name], (self.nodes[name][k].step - 1) * self.pace_s)
+                    and self.gates.get((name, k), lambda c, d: True)(ctrl, self)):
                 out.append({name: self.moves[name][k]})
         return out
 
@@ -257,7 +262,8 @@ class Controller:
         self.elapsed = 0.0
         robots = {n: RobotState(n, tuple(scenario.starts[n]), tuple(scenario.goals[n]),
                                 pose_xy=grid.center(scenario.starts[n])) for n in ROBOTS}
-        self.core = ExecutorCore(grid, robots, self.log, clock=lambda: round(self.elapsed, 3))
+        self.core = ExecutorCore(grid, robots, self.log, clock=lambda: round(self.elapsed, 3),
+                                 margin_m=LOCALISATION_MARGIN_M)
         self.delays = [_Delay(d) for d in scenario.delays] if use_delays else []
         self.robot = {n: _Robot() for n in ROBOTS}
         self.done, self.failure = False, None
@@ -266,6 +272,8 @@ class Controller:
         self._violating: set = set()
         self._settled_since: float | None = None
         self._last_progress, self._signature = 0.0, None
+        self.trace: list[list] = []          # every TRACE_PERIOD_S: t, then per robot true x y yaw, AMCL x y
+        self._traced_at = -math.inf
 
     # -------------------------------------------------------------- the loop
     def step(self, now: float, obs: dict[str, Observation]) -> list[Command]:
@@ -281,6 +289,14 @@ class Controller:
             return self._estop(f"stale feedback from {stale[0]}: tf {o.pose_age:.2f} s, odom {o.odom_age:.2f} s")
         if stale:
             return []
+        if self.elapsed - self._traced_at >= TRACE_PERIOD_S:
+            self._traced_at = self.elapsed
+            row = [round(self.elapsed, 2)]
+            for n in ROBOTS:
+                o = obs[n]
+                row += ([round(v, 4) for v in (*o.truth_xy, o.truth_yaw)] if o.truth_xy else [None] * 3)
+                row += [round(v, 4) for v in o.pose_xy]
+            self.trace.append(row)
         if self._monitor(obs):
             return self._estop(f"centre distance below {ESTOP_M} m")
         for name, o in obs.items():
@@ -461,12 +477,14 @@ class Controller:
 
 # ------------------------------------------------------------------ scenarios
 def load_scenario(path: Path, scenario_id: str | None = None) -> tuple[Scenario, dict | None]:
-    """A scenario and its reference paths (scenario H) from a frozen data file."""
+    """A scenario and its reference (scenario H: paths, the blocked move of B) from a frozen data file."""
     data = json.loads(Path(path).read_text())
     if "scenario" in data:
-        paths = data.get("reference", {}).get("paths")
-        return Scenario.from_dict(data["scenario"]), (
-            {n: [tuple(c) for c in p] for n, p in paths.items()} if paths else None)
+        ref = data.get("reference")
+        if ref:
+            ref = {"paths": {n: [tuple(c) for c in p] for n, p in ref["paths"].items()},
+                   "blocked": Move(*(tuple(c) for c in ref["b_blocked"][0]["move"])) if ref.get("b_blocked") else None}
+        return Scenario.from_dict(data["scenario"]), ref
     for item in data["scenarios"]:
         if item["id"] == scenario_id:
             return Scenario.from_dict(item), None
@@ -484,7 +502,30 @@ def spawn_yaml(grid: ArenaGrid, scenario: Scenario) -> str:
     return "\n".join(lines) + "\n"
 
 
-def make_dispatch(grid: ArenaGrid, scenario: Scenario, method: str, paths=None, log: EventLog | None = None):
+def h_gates(paths: dict[str, list[Cell]], scenario: Scenario, blocked: Move) -> dict:
+    """Scenario H executor test (SPEC §3.3), sequenced as the 2D test: A starts its delayed
+    door edge only once B waits one move before the move the 2D reference saw blocked, and
+    B requests that move only once A's slowdown is on. Each gate also opens once the other
+    robot has gone past that point, so neither can deadlock; the executor alone decides
+    whether B may go."""
+    moves = {n: [node.move for node in nodes] for n, nodes in plan_moves(paths).items()}
+    a = moves["A"].index(Move(*scenario.delays[0].edge))
+    b = moves["B"].index(blocked)
+
+    before = max(b - 1, 0)              # B steps onto blocked.source as A leaves: wait one move earlier
+
+    def a_may_start(ctrl, d):
+        state = ctrl.core.robots["B"]
+        return d.next["B"] > before or (d.next["B"] == before and state.status is Status.IDLE
+                                        and state.cell == moves["B"][before].source)
+
+    def b_may_request(ctrl, d):
+        done = d.next["A"] > a and ctrl.core.robots["A"].status is not Status.IN_TRANSIT
+        return done or any(x.on_at is not None for x in ctrl.delays)
+    return {("A", a): a_may_start, ("B", b): b_may_request}
+
+
+def make_dispatch(grid: ArenaGrid, scenario: Scenario, method: str, paths=None, gates: dict | None = None):
     """The dispatcher for a method; CBS plans here (once) unless paths are given."""
     if method == "rule":
         return OnlineDispatch(grid, RulePolicy(), "rule"), {}
@@ -499,7 +540,7 @@ def make_dispatch(grid: ArenaGrid, scenario: Scenario, method: str, paths=None, 
     if method == "cbs_adg":
         return AdgDispatch(grid, paths), info
     if method == "follow":
-        return FollowDispatch(grid, paths), info
+        return FollowDispatch(grid, paths, gates=gates), info
     raise ValueError(method)
 
 
@@ -559,9 +600,12 @@ class RosIO:
             self.rclpy.spin_once(self.node, timeout_sec=0.05)
             obs = self.observe()
             if all(o.pose_xy is not None and o.truth_xy is not None and o.odom_age < ODOM_STALE_S
-                   for o in obs.values()):
+                   and o.pose_age < TF_STALE_S for o in obs.values()):
                 return
-        raise RuntimeError("TF, odom or ground truth did not arrive")
+        missing = {n: [k for k, bad in (("tf", o.pose_xy is None), ("tf fresh", o.pose_age >= TF_STALE_S),
+                                        ("odom", o.odom_age >= ODOM_STALE_S), ("ground truth", o.truth_xy is None)) if bad]
+                   for n, o in self.observe().items()}
+        raise RuntimeError(f"not ready after {timeout:.0f} s: { {n: m for n, m in missing.items() if m} }")
 
     def observe(self) -> dict[str, Observation]:
         from rclpy.time import Time
@@ -678,8 +722,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     use_delays = not args.no_delays
     log = EventLog()
-    paths = reference if args.method == "follow" else None
-    dispatch, info = make_dispatch(grid, scenario, args.method, paths)
+    paths = gates = None
+    if args.method == "follow" and reference:
+        paths = reference["paths"]
+        if reference["blocked"] is not None and scenario.delays and use_delays:
+            gates = h_gates(paths, scenario, reference["blocked"])
+    dispatch, info = make_dispatch(grid, scenario, args.method, paths, gates)
     log.meta.update(method=args.method, scenario=scenario.id, platform="gazebo",
                     variant="delay" if use_delays and scenario.delays else "no_delay",
                     map_sha256=grid.meta.map_sha256, spec_version=SPEC_VERSION, git_commit=_git_commit(),
@@ -699,6 +747,8 @@ def main(argv: list[str] | None = None) -> int:
     log.metrics.update(info, **controller.metrics())
     if args.out:
         log.write(args.out)
+        columns = ["t"] + [f"{n}_{k}" for n in ROBOTS for k in ("true_x", "true_y", "true_yaw", "amcl_x", "amcl_y")]
+        args.out.with_suffix(".trace.json").write_text(json.dumps({"columns": columns, "rows": controller.trace}))
     print(json.dumps(log.metrics, indent=1))
     return 0 if log.metrics["success"] else 1
 

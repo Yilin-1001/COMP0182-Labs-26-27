@@ -11,6 +11,7 @@ ROBOTS ?= config/three_robots_real.yaml
 MAP ?= maps/arena_real_1cm.yaml
 WORLD ?= ../7/worlds/arena_real.world
 NAV_TUNING ?= config/nav_tuning_swap.yaml
+AMCL_PARAMS ?= config/amcl_swap.yaml
 STAGGER ?= 8
 endif
 ROBOTS ?=
