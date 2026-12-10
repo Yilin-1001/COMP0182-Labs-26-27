@@ -96,20 +96,49 @@ def test_frozen_dqn_runs_safely_through_the_executor():
         assert m["min_sep_m"] >= 0.34 and m["decision_ms_mean"] is not None
 
 
-def test_online_dispatch_counts_waits_in_t_step_periods():
+def test_online_dispatch_decides_at_tick_barriers_like_the_2d_env():
+    """After a decision the policy is not asked again until every robot that was moving has
+    arrived (or TICK_TIMEOUT_S passed); waits count decisions; an all-wait decision with
+    nobody moving is retried after one T_step."""
+    from marl_swap.model import Action
     g = grid()
     scenario = _scenario(*CASE)
 
-    class Wait:
-        def decide(self, grid_, states, valid):
-            return next(j for j in valid if all(a.value == (0, 0) for a in j.values()))
+    class Script:
+        def __init__(self):
+            self.calls = 0
 
-    dispatch = rx.OnlineDispatch(g, Wait(), "wait")
+        def decide(self, grid_, states, valid):
+            self.calls += 1
+            if self.calls == 1:                       # A moves, B and C wait
+                return next(j for j in valid if j["A"] is not Action.WAIT
+                            and j["B"] is Action.WAIT and j["C"] is Action.WAIT)
+            return next(j for j in valid if all(a in (Action.WAIT,) or s.status is not Status.IDLE
+                                                 for a, s in zip(j.values(), states.values())))
+
+    policy = Script()
+    dispatch = rx.OnlineDispatch(g, policy, "script")
     c = rx.Controller(g, scenario, dispatch, walls=[])
-    for t in (0.0, 2.0, 4.4, 9.0):
-        c.elapsed, dispatch.retry_at = t, 0.0
-        dispatch.requests(c)
-    assert {n: s.wait_steps for n, s in c.core.robots.items()} == {"A": 2, "B": 2, "C": 2}
+    (batch,) = dispatch.requests(c)
+    assert c.core.submit(batch).accepted and set(batch) == {"A"}
+    assert c.core.robots["B"].wait_steps == 1 and c.core.robots["C"].wait_steps == 1
+    for t in (0.5, 2.0, 4.0):                         # A still moving: the tick has not ended
+        c.elapsed = t
+        assert dispatch.requests(c) == [] and policy.calls == 1
+    c.elapsed = rx.TICK_TIMEOUT_S + 0.1               # a slowed robot does not hold the tick forever
+    dispatch.requests(c)
+    assert policy.calls == 2 and c.core.robots["B"].wait_steps == 2
+    assert c.core.robots["A"].status is Status.IN_TRANSIT
+    c.core.mark_arrived("A")
+    c.elapsed += 0.5
+    dispatch.requests(c)                              # nobody moving and all wait: retry after T_step
+    assert policy.calls == 3
+    c.elapsed += 0.5
+    dispatch.requests(c)
+    assert policy.calls == 3
+    c.elapsed += rx.T_STEP_S
+    dispatch.requests(c)
+    assert policy.calls == 4 and c.core.robots["A"].wait_steps == 2
 
 
 def test_delay_slows_the_robot_for_delta_k_steps():

@@ -50,6 +50,7 @@ DEFAULT_DELAY_PROGRESS = 0.5       # as env_2d
 MAX_SPEED_MPS = 0.15               # nav_tuning_swap.yaml max_speed_mps
 NAV_RETRIES = 1                    # resend an edge once, then stop (SPEC §6.3 item 2)
 REQUEST_RETRY_S = 0.5
+TICK_TIMEOUT_S = 1.5 * T_STEP_S       # online tick barrier: longest wait for a moving robot
 DEFAULT_MODEL = Path(__file__).parent / "data" / "dqn_vdn_seed0.npz"
 EPISODE_LIMIT_S = 120 * T_STEP_S
 NO_PROGRESS_S = 60.0
@@ -196,28 +197,29 @@ class FollowDispatch:
 
 
 class OnlineDispatch:
-    """An online policy (rule, DQN) choosing a joint action from A_valid whenever a robot
-    is idle; an all-wait choice is reconsidered after REQUEST_RETRY_S."""
+    """An online policy (rule, DQN) choosing a joint action from A_valid at tick barriers,
+    as the 2D env's fixed-tick MDP (SPEC §5.3): after a decision, the next one waits until
+    every robot that was moving has arrived, or TICK_TIMEOUT_S has passed (a robot slowed
+    by a delay stays in transit across ticks, as in 2D). An all-wait decision with nobody
+    moving is reconsidered after one T_step. wait_i counts the decisions at which an idle
+    robot waited (the 2D env counts idle ticks)."""
 
     def __init__(self, grid: ArenaGrid, policy: OnlinePolicy, method: str):
         self.grid, self.policy, self.method = grid, policy, method
         self.retry_at, self.decision_ms, self.shielded = 0.0, [], 0
-        self.idle_since: dict[str, float] = {}
+        self.pending: set[str] = set()       # robots moving at the last decision
+        self.decided_at = -math.inf
 
-    def _count_waits(self, ctrl: Controller) -> None:
-        """wait_i of the DQN observation (SPEC §5.2): whole T_step periods a robot has stood
-        idle, the time counterpart of the 2D env's idle ticks."""
-        for name, state in ctrl.core.robots.items():
-            if state.status is Status.IDLE:
-                since = self.idle_since.setdefault(name, ctrl.elapsed)
-                state.wait_steps = int((ctrl.elapsed - since) / T_STEP_S)
-            else:
-                self.idle_since.pop(name, None)
+    def _barrier(self, ctrl: Controller) -> bool:
+        """True while the last tick has not ended."""
+        states = ctrl.core.robots
+        self.pending = {n for n in self.pending if states[n].status in (Status.IN_TRANSIT, Status.DEFERRED)}
+        return bool(self.pending) and ctrl.elapsed - self.decided_at < TICK_TIMEOUT_S
 
     def requests(self, ctrl: Controller) -> list[dict[str, Move]]:
         states = ctrl.core.robots
-        self._count_waits(ctrl)
-        if ctrl.elapsed < self.retry_at or not any(s.status is Status.IDLE for s in states.values()):
+        if ctrl.elapsed < self.retry_at or self._barrier(ctrl) \
+                or not any(s.status is Status.IDLE for s in states.values()):
             return []
         valid = valid_joint_actions(self.grid, states, sweep_sep=ctrl.core.measured_sep)
         started = time.perf_counter()
@@ -228,8 +230,13 @@ class OnlineDispatch:
             self.shielded += 1
         batch = {n: Move(s.cell, joint[n].apply(s.cell)) for n, s in states.items()
                  if s.status is Status.IDLE and joint[n] is not Action.WAIT}
-        if not batch:
-            self.retry_at = ctrl.elapsed + REQUEST_RETRY_S
+        for name, state in states.items():
+            if state.status is Status.IDLE and joint[name] is Action.WAIT:
+                state.wait_steps += 1
+        self.decided_at = ctrl.elapsed
+        self.pending = {n for n, s in states.items() if s.status in (Status.IN_TRANSIT, Status.DEFERRED)} | set(batch)
+        if not self.pending:
+            self.retry_at = ctrl.elapsed + T_STEP_S
         return [batch] if batch else []
 
     def submitted(self, ctrl: Controller, batch, accepted: bool, reason: str | None) -> None:
