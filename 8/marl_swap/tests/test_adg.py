@@ -40,6 +40,12 @@ def test_following_in_a_corridor():
         (("A", 0), ("B", 2)), (("A", 1), ("B", 2)), (("A", 2), ("B", 2)),
     }
     assert [(n.robot, n.index) for n in adg.ready(set())] == [("A", 0)]
+    # dispatched together, the executor orders the same-step pair within one tick
+    assert [(n.robot, n.index) for n in adg.dispatchable(set(), {"A", "B"})] == [("A", 0), ("B", 0)]
+    assert adg.dispatchable(set(), {"B"}) == []              # A is not starting: B waits
+    a0, b0 = adg.by_robot["A"][0], adg.by_robot["B"][0]
+    assert [(n.robot, n.index) for n in adg.dispatchable({a0, b0}, {"A", "B"})] == [("A", 1), ("B", 1)]
+    assert adg.dispatchable({a0, b0}, {"B"}) == []           # A still moving: B waits
 
 
 def test_crossing_waits_for_the_first_robot_to_clear():

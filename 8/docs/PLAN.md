@@ -171,9 +171,10 @@ class Adg:
     @classmethod
     def from_paths(cls, grid, paths: dict[str, list[Cell]]) -> "Adg"   # Type-1 + 足迹跨车依赖 + 同步排序；有环抛 AdgCycle
     def ready(self, done: set[AdgNode]) -> list[AdgNode]               # 前驱都已完成的下一个动作
+    def dispatchable(self, done, free: set[str]) -> list[AdgNode]      # 同上，但同步排序的前驱可同批出发
 ```
 
-CBS 执行器每轮把 `ready()` 的动作作为一批交给 `ExecutorCore.submit`。若 ADG 认为可以走、执行器却拦下，记为"ADG/执行器不一致"事件（视为 bug 指标，正常应为 0）。
+CBS 执行器每轮把 `dispatchable()` 的动作作为一批交给 `ExecutorCore.submit`：同一步内须排序的一对动作同批提交，由执行器在 tick 内按安全顺序执行（若等前车完成再派发，后车每次多等一个 tick，执行步数就会超过名义步数）。若 ADG 认为可以走、执行器却拦下，记为"ADG/执行器不一致"事件（视为 bug 指标，正常应为 0）。
 
 ### 3.7 方法接口（`marl_swap/baselines.py`、`marl_swap/dqn_vdn.py`）
 
@@ -256,6 +257,7 @@ class CbsPlanner:                          # 离线
   - 无延迟时 CBS + ADG 的执行步数等于名义步数；
   - 规则放行在一个已知的对称僵持例子上触发无进展失败（证明该指标确实可用）。
 - **完成标准**：以上测试通过；能对单个场景输出完整日志。
+- **结果（2026-12-10）**：`make swap-test` 86 项通过（本步新增 23 项）。`python3 -m marl_swap.runner --scenario <json> --method cbs_adg|rule --out <log>` 输出单回合完整日志（meta 含方法、场景、变体、地图哈希、SPEC 版本、git 提交）。三个 3 车互换小场景上：CBS + ADG 无延迟时执行步数等于名义步数（makespan 24/11/22），A 在第 3 步延迟 5 个 tick 后 makespan 增加 1–5，均无违规；规则放行三例都在 1 格宽走廊里两车来回让行（活锁），因为每步都有换格、不算无进展，最终超时截断；完全对称的走廊对顶例子则触发无进展失败。CBS 在 `arena_real` 网格上的耗时差异很大（`1 ms`–`4.8 s`），不少随机 3 车互换在 1 万次扩展内耗尽，第 4 步生成测试集时需要单独统计。
 
 ### 第 4 步：`benchmark`（数据集与场景 H）
 - **交付**：

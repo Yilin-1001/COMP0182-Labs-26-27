@@ -104,6 +104,25 @@ class Adg:
                 out.append(pending)
         return sorted(out, key=lambda n: (n.step, n.robot))
 
+    def dispatchable(self, done: set[AdgNode], free: set[str]) -> list[AdgNode]:
+        """The next moves of the `free` robots that may start together this tick: every
+        predecessor is done, or is a same-step move starting with it (the executor runs
+        such a pair in its safe order within the tick, executor_core.classify_pair)."""
+        chosen = set()
+        for robot in free:
+            pending = next((n for n in self.by_robot.get(robot, ()) if n not in done), None)
+            if pending is not None:
+                chosen.add(pending)
+        changed = True
+        while changed:
+            changed = False
+            for node in list(chosen):
+                if any(p not in done and not (p in chosen and p.step == node.step)
+                       for p in self.predecessors[node]):
+                    chosen.discard(node)
+                    changed = True
+        return sorted(chosen, key=lambda n: (n.step, n.robot))
+
     def finished(self, done: set[AdgNode]) -> bool:
         return all(n in done for n in self.nodes)
 
