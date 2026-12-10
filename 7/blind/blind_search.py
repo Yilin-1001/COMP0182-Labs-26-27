@@ -128,6 +128,7 @@ class BlindSearch(Node):
         self.room_look = settings.room_look_method(cfg)
         self.door_settings = settings.door_settings(cfg)
         self.debug_doors: list = []            # (j1, j2) of the doors found at the last plan
+        self.plan_maps: list = []              # (stop number, map) of each exploration plan, saved with the result
 
         self.lock = threading.RLock()
         self.grid: Grid | None = None
@@ -771,9 +772,15 @@ class BlindSearch(Node):
                     break
                 goal, gain, tier = nxt[:3], nxt[3], f"safety-net/{nxt[5]}"
             confirmed = [self.key[i] for i in self.entrances]
-            self.result["stops"].append({"pose": [round(v, 3) for v in goal], "gain": round(gain, 1),
-                                         "tier": tier, "confirmed": confirmed,
-                                         "plan_s": round(time.monotonic() - t0, 2)})
+            stop = {"pose": [round(v, 3) for v in goal], "gain": round(gain, 1),
+                    "tier": tier, "confirmed": confirmed, "plan_s": round(time.monotonic() - t0, 2),
+                    "doors_found": len(self.debug_doors)}
+            if room is not None and kind != "room":
+                d = room.door
+                stop["door"] = {"j1": [round(float(v), 3) for v in d.j1], "j2": [round(float(v), 3) for v in d.j2],
+                                "width": round(d.width, 3), "room_area": round(d.room_area, 3), "side": d.side}
+            self.result["stops"].append(stop)
+            self.plan_maps.append((len(self.result["stops"]), grid))
             if room is None:
                 what = "safety-net view"
             elif kind == "room":
@@ -960,6 +967,10 @@ class BlindSearch(Node):
         out.mkdir(exist_ok=True)
         path = out / time.strftime("blind_%Y%m%d_%H%M%S.json")
         path.write_text(json.dumps(self.result, indent=2))
+        if self.plan_maps:  # the map each stop was planned on, to replay door detection offline
+            np.savez_compressed(path.with_suffix(".maps.npz"), **{
+                f"stop{k}": g.data for k, g in self.plan_maps},
+                **{f"stop{k}_origin": np.array([g.origin_x, g.origin_y, g.resolution]) for k, g in self.plan_maps})
         self.log(f"Result written to {path}")
 
     def publish_debug(self):
