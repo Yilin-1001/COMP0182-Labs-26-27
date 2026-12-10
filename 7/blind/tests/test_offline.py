@@ -18,7 +18,6 @@ import numpy as np
 
 LAB = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(LAB / "blind"), str(LAB / "scripts")]
-sys.path.insert(2, str(LAB / "packages/camera_decoder"))
 
 from arenas import arena_files, arena_name  # noqa: E402
 from escape import choose_twist, footprint_clearance  # noqa: E402
@@ -180,75 +179,6 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(ids.ravel().tolist(), [7])
         np.testing.assert_allclose(corners[0].reshape(4, 2),
                                    [[300, 100], [419, 100], [419, 219], [300, 219]], atol=1.0)
-
-
-class CameraDecoderTests(unittest.TestCase):
-    """scripts/camera_decoder.py keeps decoding over a lost packet; the course decoder blanks."""
-
-    @classmethod
-    def setUpClass(cls):
-        try:
-            import av
-            from fractions import Fraction
-        except ImportError as error:
-            raise unittest.SkipTest(f"PyAV unavailable: {error}")
-        if "libx264" not in av.codecs_available:
-            raise unittest.SkipTest("no libx264 encoder")
-        codec = av.CodecContext.create("libx264", "w")
-        codec.width, codec.height, codec.pix_fmt = 320, 240, "yuv420p"
-        codec.time_base, codec.framerate = Fraction(1, 15), Fraction(15, 1)
-        codec.options = {"g": "60", "bf": "0", "tune": "zerolatency", "preset": "ultrafast"}  # one keyframe
-        marker = DetectorTests.marker(42, 96)
-        cls.packets = []
-        for k in range(40):  # the sign slides across the frame, as when the robot turns
-            image = np.full((240, 320, 3), 255, np.uint8)
-            x = 10 + 4 * k
-            image[70:166, x:x + 96] = marker
-            frame = av.VideoFrame.from_ndarray(image, format="bgr24")
-            frame.pts = k
-            for packet in list(codec.encode(frame)):
-                cls.packets.append(cls.message(len(cls.packets), packet))
-        for packet in list(codec.encode(None)):
-            cls.packets.append(cls.message(len(cls.packets), packet))
-
-    @staticmethod
-    def message(pts, packet):
-        from types import SimpleNamespace
-        return SimpleNamespace(pts=pts, flags=1 if packet.is_keyframe else 0, data=bytes(packet),
-                               encoding="h264;yuv420p;bgr8;bgr8", header=pts)
-
-    def decode(self, decoder, packets):
-        detect, found = make_detector("DICT_4X4_50"), 0
-        frames = [f for p in packets for f in decoder.decode(p)]
-        for frame, _ in frames:
-            ids = detect(frame.to_ndarray(format="bgr24"))[1]
-            found += ids is not None and ids.ravel().tolist() == [42]
-        return len(frames), found
-
-    def test_waits_for_the_first_keyframe(self):
-        from camera_decoder import TolerantDecoder
-        self.assertEqual(self.decode(TolerantDecoder(), self.packets[1:20]), (0, 0))
-
-    def test_keeps_decoding_after_a_lost_packet(self):
-        from camera_decoder import TolerantDecoder
-        from decode_camera_h264 import Decoder as CourseDecoder
-        lossy = [p for p in self.packets if p.pts != 5]
-        decoder = TolerantDecoder()
-        frames, found = self.decode(decoder, lossy)
-        course = self.decode(CourseDecoder(), lossy)
-        self.assertEqual(course[0], 5)  # blank from the gap to the end: no keyframe in 40 frames
-        self.assertEqual(frames, len(lossy))
-        self.assertGreaterEqual(found, 30)
-        self.assertEqual((decoder.stats["lost"], decoder.stats["gaps"]), (1, 1))
-
-    def test_a_restarted_camera_starts_clean(self):
-        from camera_decoder import TolerantDecoder
-        decoder = TolerantDecoder()
-        self.decode(decoder, self.packets[:10])
-        # the robot's camera restarts: its packet numbers begin again at 0 with a keyframe
-        self.assertEqual(self.decode(decoder, self.packets[:10])[0], 10)
-        self.assertEqual(decoder.stats["resets"], 1)
-        self.assertEqual(decoder.stats["lost"], 0)
 
 
 class EscapeTargetTests(unittest.TestCase):

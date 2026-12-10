@@ -1,12 +1,10 @@
-"""make decode: the robot camera to /<robot>/camera/video_raw, plus the course ArUco reader.
+"""make decode: the course camera decoder, behind a relay when the robot is reached by unicast.
 
-decoder:=tolerant (default) runs scripts/camera_decoder.py: it keeps decoding after a lost
-H.264 packet instead of going blank until the next keyframe (which on Wi-Fi hid signs the
-robot turned past), keeps FASTRTPS_DEFAULT_PROFILES_FILE so it reaches the robot where DDS
-multicast is blocked, republishes the packets on camera/video_relayed for RViz, and logs
-packet loss every 10 s. decoder:=course runs the course decoder (packages/camera_decoder)
-as before; it drops the profile, so with USE_SIM_TIME=false and a profile set
-scripts/camera_relay.py republishes the robot's packets on camera/video_relayed for it.
+The decoder (packages/camera_decoder) drops FASTRTPS_DEFAULT_PROFILES_FILE, so on a network
+that blocks DDS multicast it cannot see the robot. With USE_SIM_TIME=false and a profile set
+in .env, scripts/camera_relay.py (which keeps the profile) republishes the robot's packets on
+/<robot>/camera/video_relayed and the decoder reads those instead. Otherwise (SIM, or a
+network where multicast works) this is the decoder launch unchanged.
 
 With USE_SIM_TIME=false it also publishes the camera's static TF from
 config/camera_mount_real.yaml: the robots' description has no camera frame, and without it
@@ -51,44 +49,20 @@ def _camera_tf(robot):
                    (-math.pi / 2, 0.0, -math.pi / 2))]
 
 
-def _stop_session(event, context):
-    """As the course launch: a camera process that ends ends make decode."""
-    if context.is_shutdown:
-        return []
-    if event.returncode:
-        raise RuntimeError(f"{event.process_name} exited with status {event.returncode}")
-    return [Shutdown(reason=f"{event.process_name} closed")]
-
-
 def _actions(context):
     robot = LaunchConfiguration("robot_name").perform(context)
     use_sim_time = LaunchConfiguration("use_sim_time").perform(context)
-    decoder = LaunchConfiguration("decoder").perform(context)
+    choice = LaunchConfiguration("camera_relay").perform(context)
+    profile = os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE", "").strip()
+    relay = choice == "true" or (choice == "auto" and use_sim_time == "false" and bool(profile))
+    print(f"[decode.launch] camera relay: {'on' if relay else 'off'}"
+          f"{f' (profile {profile})' if relay and profile else ''}", flush=True)
+
+    decoder_args = {"robot_name": robot, "use_sim_time": use_sim_time}
     actions = []
     camera_tf = LaunchConfiguration("camera_tf").perform(context)
     if camera_tf == "true" or (camera_tf == "auto" and use_sim_time == "false"):
         actions.extend(_camera_tf(robot))
-
-    if decoder == "tolerant":
-        print("[decode.launch] decoder: tolerant (scripts/camera_decoder.py)", flush=True)
-        task_config = "config/static/sim_task.yaml" if use_sim_time == "true" else "config/real_mission.yaml"
-        return actions + [
-            ExecuteProcess(
-                cmd=["python3", str(LAB / "scripts/camera_decoder.py"), "--robot-name", robot],
-                name="camera_decoder", output="screen", on_exit=_stop_session),
-            ExecuteProcess(
-                cmd=["bash", str(LAB / "scripts/python.sh"), str(LAB / "scripts/aruco.py"),
-                     "--robot-name", robot, "--use-sim-time", use_sim_time,
-                     "--task-config", str(LAB / task_config)],
-                name="aruco", output="screen", on_exit=_stop_session),
-        ]
-
-    choice = LaunchConfiguration("camera_relay").perform(context)
-    profile = os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE", "").strip()
-    relay = choice == "true" or (choice == "auto" and use_sim_time == "false" and bool(profile))
-    print(f"[decode.launch] decoder: course; camera relay: {'on' if relay else 'off'}"
-          f"{f' (profile {profile})' if relay and profile else ''}", flush=True)
-    decoder_args = {"robot_name": robot, "use_sim_time": use_sim_time}
     if relay:
         decoder_args["input_topic"] = f"/{robot}/camera/video_relayed"
         actions.append(ExecuteProcess(
@@ -106,11 +80,8 @@ def generate_launch_description():
         DeclareLaunchArgument("robot_name", description="Full robot name, e.g. tb_ada"),
         DeclareLaunchArgument("use_sim_time", default_value="true", choices=["true", "false"]),
         DeclareLaunchArgument(
-            "decoder", default_value="tolerant", choices=["tolerant", "course"],
-            description="tolerant: scripts/camera_decoder.py; course: packages/camera_decoder"),
-        DeclareLaunchArgument(
             "camera_relay", default_value="auto", choices=["auto", "true", "false"],
-            description="decoder:=course only. auto: relay when USE_SIM_TIME=false and FASTRTPS_DEFAULT_PROFILES_FILE is set"),
+            description="auto: relay when USE_SIM_TIME=false and FASTRTPS_DEFAULT_PROFILES_FILE is set"),
         DeclareLaunchArgument(
             "camera_tf", default_value="auto", choices=["auto", "true", "false"],
             description="auto: publish the camera TF (config/camera_mount_real.yaml) when USE_SIM_TIME=false"),
