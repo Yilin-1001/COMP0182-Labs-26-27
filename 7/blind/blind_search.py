@@ -70,7 +70,7 @@ from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 from coverage import CameraCoverage, next_room_look  # noqa: E402
 from escape import choose_twist  # noqa: E402
-from grid import escape_target, Grid, wall_facing  # noqa: E402
+from grid import escape_target, Grid, line_of_sight, reachable_mask, wall_facing  # noqa: E402
 from arenas import arena_files, arena_name  # noqa: E402
 import settings  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
@@ -733,6 +733,28 @@ class BlindSearch(Node):
             if pause > 0:
                 self.dwell(pause)
         deadline = time.monotonic() + m["search_timeout_s"]
+        passes = 1 + int(m.get("extra_search_passes", 1))
+        for sweep in range(passes):
+            if sweep:
+                if len(self.entrances) == len(self.key) or time.monotonic() > deadline:
+                    break
+                # the map has grown since: stops that failed (often towards a wall the LiDAR
+                # had missed) and rooms given up on may be reachable now
+                self.log(f"EXPLORE: pass {sweep + 1} of {passes}, still missing {self.missing_labels()}: "
+                         "retrying failed stops and rooms on the current map")
+            self.explore_pass(deadline)
+            self.revisit_seen_signs(deadline)
+        missing = self.missing_labels()
+        if missing and m["require_all_markers"]:
+            raise MissionError(f"Exploration ended without confirming every entrance; missing {missing}")
+        self.name_rooms()
+
+    def missing_labels(self):
+        return [self.key[i] for i in self.key if i not in self.entrances]
+
+    def explore_pass(self, deadline):
+        """Room looks, then safety-net views, until every sign is confirmed or nothing is left."""
+        m = self.cfg["mission"]
         blacklist, inspected, room_failures, failures = [], [], {}, 0
         while len(self.entrances) < len(self.key):
             if time.monotonic() > deadline:
@@ -785,10 +807,68 @@ class BlindSearch(Node):
             if room is not None:
                 inspected.append(room.centroid)
             self.dwell()
-        missing = [self.key[i] for i in self.key if i not in self.entrances]
-        if missing and m["require_all_markers"]:
-            raise MissionError(f"Exploration ended without confirming every entrance; missing {missing}")
-        self.name_rooms()
+
+    def revisit_seen_signs(self, deadline):
+        """Before giving up: go back for each sign seen but not confirmed.
+
+        A sign seen once, from far or at an angle, is deferred until seen ten more times,
+        and one whose entrance trips failed is not tried again; if exploration then runs
+        out of stops, it was lost although the camera had found it. Here it gets one more
+        entrance attempt, and if there is still no safe entrance view, the robot first goes
+        to look at it from in front (sign_look_pose) to see it closer and map the floor in
+        front of it, then tries the entrance again.
+        """
+        limit = self.cfg["mission"]["max_confirm_attempts"]
+        for mid in sorted(self.key, key=lambda i: -self.observation_count(i)):
+            if self.confirmed(mid) or self.observation_count(mid) == 0 or time.monotonic() > deadline:
+                continue
+            label = self.key[mid]
+            self.log(f"REVISIT {label}: seen {self.observation_count(mid)} times but not confirmed; going back")
+            for look in (False, True):
+                if look:
+                    pose = self.sign_look_pose(mid)
+                    if pose is None:
+                        self.get_logger().warning(f"REVISIT {label}: no reachable spot in front of the sign")
+                        break
+                    self.log(f"REVISIT {label}: looking at it from in front")
+                    if self.move_to_view(pose, f"{label} look") != "succeeded":
+                        self.get_logger().warning(f"REVISIT {label}: could not get in front of the sign")
+                        break
+                    self.dwell()
+                self.deferred.pop(mid, None)
+                self.confirm_attempts[mid] = min(self.confirm_attempts.get(mid, 0), limit - 1)
+                if self.confirm_entrance(mid):
+                    break
+
+    def sign_look_pose(self, mid, distances=(0.9, 0.7, 1.1, 1.4), max_off_deg=50.0):
+        """A reachable pose facing a sign from in front of it, with a clear line of sight.
+
+        Tries distances along the sign's facing first, then up to max_off_deg either side;
+        the pose must be passable in the global costmap (the A* accepts it), 4-connected to
+        the robot, and see the sign over the LiDAR map. None if there is none.
+        """
+        grid, costmap, _ = self.snapshot()
+        if grid is None or costmap is None:
+            return None
+        try:
+            xy, facing, _, _ = self.marker_geometry(mid, grid)
+        except MissionError:
+            return None
+        x, y, _ = self.robot_pose()
+        reach = reachable_mask(costmap, x, y)
+        base = math.atan2(facing[1], facing[0])
+        offsets = [0.0] + [sign * d for d in range(10, int(max_off_deg) + 1, 10) for sign in (1, -1)]
+        for off in offsets:
+            for d in distances:
+                a = base + math.radians(off)
+                px, py = xy[0] + d * math.cos(a), xy[1] + d * math.sin(a)
+                ix, iy = costmap.to_cell(px, py)
+                if not (costmap.inside(ix, iy) and reach[int(iy), int(ix)]):
+                    continue
+                if not line_of_sight(grid, (px, py), (float(xy[0]), float(xy[1]))):
+                    continue
+                return px, py, math.atan2(xy[1] - py, xy[0] - px)
+        return None
 
     def name_rooms(self):
         """room_1..3 = left to right as seen by someone facing the signs (for the record).
