@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blind search 数据接口</title>
+<meta name="claude:search" content="A data-flow diagram of the ROS 2 interface between a TurtleBot's H.264 camera, a camera decoder node that publishes ArUco marker poses, and a blind search node. Shows each topic with its message type and measured bandwidth, the removed raw image topic, the fields of the detection message and a table of what the search node subscribes to. A system architecture diagram and interface reference.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE: an engineer's interface sheet, calm and exact.
+IDEA: a planning office wiring drawing, robot on the left, Wi-Fi as the boundary line, PC on the right.
+PICTURE: one SVG data-flow drawing; the camera path drawn in brick, the removed raw-image edge struck out.
+COLOUR and TYPE: stone ground, black ink, brick accent, white panels; Schibsted Grotesk.
+LAYOUT: drawing first, then the message fields and the subscription table, ruled.
+*/
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--ink:light-dark(#141414,#ece8e2);--panel:light-dark(#ffffff,#211e1b);--rule:light-dark(#c9c4bc,#3a3530);--mute:light-dark(#5e5a55,#a39d95);--brick:light-dark(#c8371e,#ef6a4f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk","PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px);max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.4vw,48px);line-height:1.05;margin:0 0 12px;text-wrap:balance;font-weight:700}
+h2{font-size:22px;margin:0 0 12px;line-height:1.2}
+.lede{max-width:70ch;margin:0;color:var(--mute)}
+figure{margin:28px 0 0;background:var(--panel);border:1px solid var(--rule);padding:clamp(10px,2vw,24px)}
+figure svg{display:block;width:100%;height:auto;color:var(--ink)}
+figcaption{margin-top:12px;font-size:14px;color:var(--mute);max-width:80ch}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:clamp(20px,3vw,40px);margin-top:40px}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--rule);padding:20px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:9px 10px 9px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:500;color:var(--mute);border-bottom:2px solid var(--ink)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;overflow-wrap:anywhere}
+.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.big{font-size:32px;font-weight:700;line-height:1}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:28px}
+@media(max-width:600px){.stats{grid-template-columns:minmax(0,1fr)}}
+.stat{border-top:2px solid var(--ink);padding-top:10px}
+.stat.gone .big{text-decoration:line-through;text-decoration-color:var(--brick);color:var(--mute)}
+.stat p{margin:6px 0 0;font-size:14px;color:var(--mute)}
+.note{font-size:13px;color:var(--mute);margin-top:10px}
+.pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.7;white-space:pre;overflow-x:auto;margin:0}
+.pre b{color:var(--brick);font-weight:500}
+.scroll{overflow-x:auto}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:6.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6em;margin-inline-start:-6.5em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<div class="band">
+<h1>相机只把 H.264 送过 Wi-Fi，blind search 只收牌子的位姿</h1>
+<p class="lede">camera_decoder.py 直接订阅机器人发出的 H.264，在自己的进程里解码、检测 ArUco、算 solvePnP，然后只发布每块牌子相对相机的位姿。ROS 上不再有原始图像。</p>
+
+<figure>
+<svg viewBox="0 0 1220 610" role="img" aria-label="数据流：机器人的 H.264 经 Wi-Fi 只送到 camera_decoder；camera_decoder 发布 ArucoDetection 给 blind_search；原来的 video_raw 已删除；blind_search 另外读取 map、costmap、odom、scan 和 TF。">
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#c8371e"/></marker>
+</defs>
+<g font-family="Schibsted Grotesk, PingFang SC, Noto Sans SC, sans-serif" font-size="12" fill="currentColor">
+
+<!-- panels -->
+<rect x="20" y="50" width="220" height="490" fill="none" stroke="currentColor" stroke-opacity=".35"/>
+<text x="30" y="40" font-size="14" font-weight="700">TurtleBot（机器人）</text>
+<rect x="320" y="50" width="880" height="490" fill="none" stroke="currentColor" stroke-opacity=".35"/>
+<text x="330" y="40" font-size="14" font-weight="700">PC（make mapping / nav / decode / blind）</text>
+<line x1="280" y1="28" x2="280" y2="595" stroke="currentColor" stroke-dasharray="6 5" stroke-opacity=".6"/>
+<text x="280" y="20" text-anchor="middle" font-size="12" font-weight="500">Wi-Fi</text>
+
+<!-- robot nodes -->
+<rect x="40" y="100" width="180" height="56" fill="none" stroke="currentColor"/>
+<text x="130" y="124" text-anchor="middle" font-weight="500">相机</text>
+<text x="130" y="142" text-anchor="middle" font-size="11">H.264 编码</text>
+<rect x="40" y="258" width="180" height="44" fill="none" stroke="currentColor"/>
+<text x="130" y="285" text-anchor="middle" font-weight="500">LiDAR</text>
+<rect x="40" y="388" width="180" height="56" fill="none" stroke="currentColor"/>
+<text x="130" y="412" text-anchor="middle" font-weight="500">底盘</text>
+<text x="130" y="430" text-anchor="middle" font-size="11">odom · TF odom→base</text>
+
+<!-- PC nodes -->
+<rect x="380" y="84" width="280" height="122" fill="none" stroke="#c8371e" stroke-width="2"/>
+<text x="394" y="106" font-weight="700">camera_decoder.py</text>
+<text x="394" y="128" font-size="11">① 解码（课程 Decoder 类，未改）</text>
+<text x="394" y="146" font-size="11">② ArUco 检测（只留任务里的 id）</text>
+<text x="394" y="164" font-size="11">③ solvePnP → 相机系下的位姿</text>
+<text x="394" y="192" font-size="11" fill="#c8371e">像素只在这个进程的内存里</text>
+
+<rect x="380" y="240" width="280" height="56" fill="none" stroke="currentColor"/>
+<text x="394" y="264" font-weight="500">RTAB-Map</text>
+<text x="394" y="282" font-size="11">建图 · TF map→odom</text>
+
+<rect x="380" y="322" width="280" height="56" fill="none" stroke="currentColor"/>
+<text x="394" y="346" font-weight="500">Nav2</text>
+<text x="394" y="364" font-size="11">全局代价地图 · 导航动作</text>
+
+<rect x="380" y="440" width="280" height="70" fill="none" stroke="currentColor"/>
+<text x="394" y="462" font-weight="500">TF 树</text>
+<text x="394" y="480" font-size="11">机器人 odom→base · RTAB-Map map→odom</text>
+<text x="394" y="497" font-size="11">真机：base→相机（make decode 发布）</text>
+
+<rect x="880" y="84" width="300" height="426" fill="none" stroke="currentColor" stroke-width="2"/>
+<text x="894" y="106" font-weight="700">blind_search.py</text>
+<text x="894" y="128" font-size="11">on_detections：TF 把位姿换到地图</text>
+<text x="894" y="146" font-size="11">找门 → 门看 / 出门 → 安全网</text>
+<text x="894" y="164" font-size="11">确认入口（连续 3 帧）→ 停车</text>
+
+<!-- camera path: the interface -->
+<line x1="220" y1="122" x2="378" y2="122" stroke="#c8371e" stroke-width="3" marker-end="url(#ab)"/>
+<text x="288" y="100" font-size="11" fill="#c8371e">video_encoded</text>
+<text x="288" y="114" font-size="11" fill="#c8371e">H.264 80 KB/s</text>
+<line x1="220" y1="146" x2="378" y2="178" stroke="currentColor" stroke-opacity=".6" marker-end="url(#a)"/>
+<text x="288" y="196" font-size="10" fill-opacity=".75">camera_info</text>
+
+<!-- removed raw image -->
+<line x1="660" y1="104" x2="878" y2="104" stroke="currentColor" stroke-opacity=".45" stroke-dasharray="5 4"/>
+<text x="769" y="96" text-anchor="middle" font-size="11" fill-opacity=".6">video_raw ≈14 MB/s</text>
+<path d="M759 96l20 16M779 96l-20 16" stroke="#c8371e" stroke-width="2.5"/>
+<text x="769" y="126" text-anchor="middle" font-size="10" fill="#c8371e">已删除</text>
+
+<line x1="660" y1="162" x2="878" y2="162" stroke="#c8371e" stroke-width="3" marker-end="url(#ab)"/>
+<text x="769" y="154" text-anchor="middle" font-size="11" fill="#c8371e">aruco_detections</text>
+<text x="769" y="180" text-anchor="middle" font-size="11" fill="#c8371e">ArucoDetection · 15 Hz ≈1.7 KB/s</text>
+
+<!-- map, costmap, actions -->
+<line x1="660" y1="268" x2="878" y2="268" stroke="currentColor" marker-end="url(#a)"/>
+<text x="769" y="260" text-anchor="middle" font-size="11">/map · OccupancyGrid</text>
+<line x1="660" y1="338" x2="878" y2="338" stroke="currentColor" marker-end="url(#a)"/>
+<text x="769" y="330" text-anchor="middle" font-size="11">/global_costmap/costmap</text>
+<line x1="878" y1="362" x2="662" y2="362" stroke="currentColor" marker-end="url(#a)"/>
+<text x="769" y="378" text-anchor="middle" font-size="11">navigate_to_pose · spin · backup</text>
+
+<!-- scan and odom straight to blind -->
+<polyline points="220,290 340,310 878,310" fill="none" stroke="currentColor" marker-end="url(#a)"/>
+<text x="769" y="302" text-anchor="middle" font-size="11">/tb/scan · LaserScan</text>
+<polyline points="220,420 340,412 878,412" fill="none" stroke="currentColor" marker-end="url(#a)"/>
+<text x="769" y="404" text-anchor="middle" font-size="11">/tb/odom · Odometry</text>
+
+<!-- TF -->
+<line x1="220" y1="436" x2="378" y2="468" stroke="currentColor" marker-end="url(#a)"/>
+<text x="250" y="470" font-size="11">/tf</text>
+<line x1="660" y1="475" x2="878" y2="475" stroke="currentColor" marker-end="url(#a)"/>
+<text x="769" y="467" text-anchor="middle" font-size="11">TF：map → 相机光学系</text>
+<text x="769" y="492" text-anchor="middle" font-size="10" fill-opacity=".75">按每帧的时间戳查</text>
+
+<!-- cmd_vel back to the robot -->
+<polyline points="1030,510 1030,572 130,572 130,446" fill="none" stroke="currentColor" stroke-opacity=".7" marker-end="url(#a)"/>
+<text x="560" y="565" text-anchor="middle" font-size="11">/tb/cmd_vel · Twist（只在贴墙脱困时）</text>
+</g>
+</svg>
+<figcaption>红色是相机这一路：Wi-Fi 上只有一份 H.264，PC 上只有 camera_decoder.py 一个订阅者；它发给 blind_search 的是每帧几百字节的 ArucoDetection。camera_info 只有 SIM 里有，真机用 hfov 的理想针孔内参。RTAB-Map 和 Nav2 也读 /scan 和 /odom，图里没画。/tb 表示机器人名（SIM tb_3，真机 tb_116）。</figcaption>
+</figure>
+
+<div class="stats">
+<div class="stat"><div class="big">1.69 KB/s</div><p>camera/aruco_detections，14.9 Hz</p></div>
+<div class="stat"><div class="big">80 KB/s</div><p>camera/video_encoded，机器人发出的 H.264</p></div>
+<div class="stat gone"><div class="big">≈14 MB/s</div><p>camera/video_raw（640×480 BGR，15 fps），话题已不存在</p></div>
+</div>
+<p class="note">实测：SIM，真实尺寸场地，起点 A，2026-12-10，ros2 topic hz / bw。前两项是测量值，第三项按 640×480×3 字节 × 15 fps 估算。这次运行确认了 3 个入口并停进目标房间。</p>
+
+<div class="grid">
+<div class="card">
+<h2>接口：ArucoDetection</h2>
+<p class="pre"><b>aruco_opencv_msgs/ArucoDetection</b>
+header
+  stamp       这一帧图像的时间戳
+  frame_id    相机光学坐标系
+markers[]     MarkerPose
+  marker_id   uint16，只含任务里的 id
+  pose
+    position     米，相机系（x 右 y 下 z 前）
+    orientation  四元数，牌子 +z 朝外
+boards[]      不用</p>
+<p class="note">每解出一帧发一条。没看到牌子的帧也发（markers 为空），因为确认入口要数连续 3 帧。消息类型来自已安装的 ros-humble-aruco-opencv-msgs，不用自己编译消息包。</p>
+</div>
+
+<div class="card">
+<h2>blind_search.py 的订阅</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>话题</th><th>来自</th><th>QoS</th><th>用来做什么</th></tr></thead>
+<tbody>
+<tr><td><code>/tb/camera/aruco_detections</code></td><td>camera_decoder（PC）</td><td>reliable, 10</td><td>看到哪些牌子、每块的位姿；连续帧确认</td></tr>
+<tr><td><code>/map</code></td><td>RTAB-Map（PC）</td><td>reliable, 1</td><td>找门、站位、相机覆盖、房间几何</td></tr>
+<tr><td><code>/global_costmap/costmap</code></td><td>Nav2（PC）</td><td>reliable, 1</td><td>站位能不能到、离墙代价</td></tr>
+<tr><td><code>/tb/odom</code></td><td>机器人</td><td>best effort, 5</td><td>判断是否静止；转太快不记覆盖</td></tr>
+<tr><td><code>/tb/scan</code></td><td>机器人</td><td>best effort, 1</td><td>贴墙脱困；停车前 LiDAR 测距</td></tr>
+<tr><td><code>/tf</code> <code>/tf_static</code></td><td>机器人、RTAB-Map、decode</td><td>—</td><td>机器人位姿；每帧时相机在地图里的位姿</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">发出：Nav2 动作 navigate_to_pose / spin / backup；/tb/cmd_vel（只在脱困时）；/tb/blind/debug（RViz 标记）。不再订阅图像和 camera_info。</p>
+</div>
+</div>
+</div>
+</body>
+</html>

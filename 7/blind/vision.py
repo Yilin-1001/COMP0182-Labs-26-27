@@ -1,10 +1,15 @@
 """ArUco detection and marker pose in the map frame (OpenCV 4.5 and 4.7+).
 
-The supplied ``vision/observations`` topic carries IDs only. Here the same
-image is used to estimate where each sign is: ``solvePnP`` (IPPE_SQUARE) gives
-the marker pose in the camera optical frame, and TF at the image stamp gives
-the camera pose in ``map``. The marker's +z axis points out of its face, so
-``R_map_cam @ R_cam_marker[:, 2]`` is the direction the sign faces.
+Two halves, on two sides of the camera_decoder -> blind_search interface:
+
+* pixels -> features (scripts/camera_decoder.py): ``detect_markers`` finds the
+  markers in a decoded frame and ``solvePnP`` (IPPE_SQUARE) gives each marker's
+  pose in the camera optical frame. Only these poses leave the decoder
+  (aruco_opencv_msgs/ArucoDetection), not the image.
+* features -> map (blind/blind_search.py): TF at the frame's stamp gives the
+  camera pose in ``map``; ``observe_pose`` turns a marker pose into a map
+  observation. The marker's +z axis points out of its face, so
+  ``R_map_cam @ R_cam_marker[:, 2]`` is the direction the sign faces.
 """
 
 from __future__ import annotations
@@ -67,6 +72,45 @@ def marker_in_camera(corners, side_m: float, camera_matrix, dist_coeffs):
     return rotation, tvec.reshape(3)
 
 
+def detect_markers(image, detect, side_m: float, camera_matrix, dist_coeffs, ids=None):
+    """[(marker id, R_cam_marker, t_cam_marker)] for the markers in a frame (ids: keep only these)."""
+    corners, found = detect(image)
+    out = []
+    if found is None:
+        return out
+    for c, i in zip(corners, found.flatten()):
+        if ids is not None and int(i) not in ids:
+            continue
+        pose = marker_in_camera(c, side_m, camera_matrix, dist_coeffs)
+        if pose is not None:
+            out.append((int(i), *pose))
+    return out
+
+
+def matrix_quaternion(R):
+    """(x, y, z, w) of a rotation matrix (inverse of quaternion_matrix).
+
+    Shepperd's method: divides by the largest component, so it stays exact near 180 deg,
+    the usual case here (a sign facing the camera is turned about 180 deg from it).
+    """
+    R = np.asarray(R, dtype=float)
+    trace = R[0, 0] + R[1, 1] + R[2, 2]
+    k = int(np.argmax([trace, R[0, 0], R[1, 1], R[2, 2]]))
+    if k == 0:
+        s = 2.0 * math.sqrt(1.0 + trace)
+        q = ((R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s, 0.25 * s)
+    elif k == 1:
+        s = 2.0 * math.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2])
+        q = (0.25 * s, (R[0, 1] + R[1, 0]) / s, (R[0, 2] + R[2, 0]) / s, (R[2, 1] - R[1, 2]) / s)
+    elif k == 2:
+        s = 2.0 * math.sqrt(1.0 - R[0, 0] + R[1, 1] - R[2, 2])
+        q = ((R[0, 1] + R[1, 0]) / s, 0.25 * s, (R[1, 2] + R[2, 1]) / s, (R[0, 2] - R[2, 0]) / s)
+    else:
+        s = 2.0 * math.sqrt(1.0 - R[0, 0] - R[1, 1] + R[2, 2])
+        q = ((R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s, (R[1, 0] - R[0, 1]) / s)
+    return tuple(float(v) for v in q)
+
+
 def quaternion_matrix(x, y, z, w):
     return np.array([
         [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
@@ -92,7 +136,13 @@ def observe(corners, side_m, camera_matrix, dist_coeffs, R_map_cam, t_map_cam,
     pose = marker_in_camera(corners, side_m, camera_matrix, dist_coeffs)
     if pose is None:
         return None
-    R_cam_marker, t_cam_marker = pose
+    return observe_pose(*pose, R_map_cam, t_map_cam, stamp_ns, still)
+
+
+def observe_pose(R_cam_marker, t_cam_marker, R_map_cam, t_map_cam, stamp_ns, still) -> MarkerObservation | None:
+    """Map observation of a marker from its pose in the camera optical frame and the camera's in map."""
+    t_cam_marker = np.asarray(t_cam_marker, dtype=float).reshape(3)
+    R_cam_marker = np.asarray(R_cam_marker, dtype=float)
     distance = float(np.linalg.norm(t_cam_marker))
     if not 0.05 < distance < 10.0:
         return None

@@ -3,6 +3,9 @@
 store each room's entrance pose, then park inside the target fruit's room.
 
 Needs (SIM): make sim, make mapping, make nav, make decode. Then make blind.
+Camera input: aruco_opencv_msgs/ArucoDetection from `make decode` (scripts/camera_decoder.py):
+per frame its stamp, camera frame and each sign's pose relative to the camera, no image.
+Here TF at that stamp puts each sign on the map.
 Options before --ros-args: --arena practice|real picks the arena-scale settings and the
 SIM sign key (default: $ARENA or practice); --config FILE overrides the settings file
 (default: blind/config.yaml, or blind/config_real.yaml for ARENA=real).
@@ -54,7 +57,7 @@ sys.path[:0] = [str(HERE), str(LAB / "scripts")]
 
 from action_msgs.msg import GoalStatus  # noqa: E402
 from builtin_interfaces.msg import Duration as DurationMsg  # noqa: E402
-from cv_bridge import CvBridge  # noqa: E402
+from aruco_opencv_msgs.msg import ArucoDetection  # noqa: E402
 from geometry_msgs.msg import Point, Twist  # noqa: E402
 from nav2_msgs.action import BackUp, NavigateToPose, Spin  # noqa: E402
 from nav_msgs.msg import OccupancyGrid, Odometry  # noqa: E402
@@ -67,7 +70,7 @@ from rclpy.node import Node  # noqa: E402
 from rclpy.qos import QoSProfile, ReliabilityPolicy  # noqa: E402
 from rclpy.signals import SignalHandlerOptions  # noqa: E402
 from rclpy.time import Time  # noqa: E402
-from sensor_msgs.msg import CameraInfo, Image, LaserScan  # noqa: E402
+from sensor_msgs.msg import LaserScan  # noqa: E402
 from rclpy.utilities import remove_ros_args  # noqa: E402
 from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
@@ -76,11 +79,11 @@ from coverage import CameraCoverage, next_room_look  # noqa: E402
 from doors import detect_doors, next_door_look  # noqa: E402
 from escape import choose_twist  # noqa: E402
 from grid import escape_target, Grid, line_of_sight, reachable_mask, wall_facing  # noqa: E402
-from arenas import arena_files, arena_name  # noqa: E402
+from arenas import arena_name  # noqa: E402
 import settings  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 from spawn import read_record as read_spawn_record  # noqa: E402
-from vision import MarkerTrack, default_intrinsics, make_detector, observe, quaternion_matrix  # noqa: E402
+from vision import MarkerTrack, observe_pose, quaternion_matrix  # noqa: E402
 
 
 def wrap(a: float) -> float:
@@ -115,17 +118,11 @@ class BlindSearch(Node):
             ("footprint_front_m", 0.05), ("footprint_rear_m", 0.115), ("footprint_half_width_m", 0.1)))
 
         mission = yaml.safe_load((LAB / ("config/sim_mission.yaml" if sim else "config/real_mission.yaml")).read_text())
-        key_file = arena_files(self.arena)["task"] if sim else LAB / "config/real_mission.yaml"
-        task = yaml.safe_load(key_file.read_text())
         self.target_fruit = mission.get("target_fruit")
-        self.key = {int(k): str(v) for k, v in task["marker_id_to_fruit"].items()}
+        # side and dictionary are the decoder's (same settings.marker_task); here only the key
+        self.key = settings.marker_task(cfg, self.arena, sim)[0]
         if self.target_fruit not in self.key.values():
             raise ValueError(f"target_fruit {self.target_fruit!r} is not in the marker key {self.key}")
-        side = cfg["camera"]["marker_side_m"] or task.get("markers", {}).get("black_square_m")
-        if not side:
-            raise ValueError(f"Set camera.marker_side_m in {config_file.name} (no size in the task file)")
-        self.marker_side = float(side)
-        self.detect = make_detector(task.get("marker_dictionary", "DICT_4X4_50"))
 
         self.coverage = CameraCoverage(0.05, settings.coverage_settings(cfg))
         self.room_look = settings.room_look_method(cfg)
@@ -136,8 +133,6 @@ class BlindSearch(Node):
         self.grid: Grid | None = None
         self.costmap: Grid | None = None
         self.twist = (0.0, 0.0)
-        self.camera_matrix = None
-        self.dist_coeffs = None
         self.tracks = {mid: self.new_track(mid, label) for mid, label in self.key.items()}
         self.frames: deque[Frame] = deque(maxlen=90)
         self.last_seen_ns: dict[int, int] = {}
@@ -150,13 +145,11 @@ class BlindSearch(Node):
         self.debug_poses: dict[str, tuple] = {}
         self.result: dict = {"stops": [], "entrances": {}}
         self.started = time.monotonic()
-        self.bridge = CvBridge()
         self.active_goal = None
 
         sensors = ReentrantCallbackGroup()
         images = MutuallyExclusiveCallbackGroup()
         reliable = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
-        best_effort = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.create_subscription(OccupancyGrid, "/map", self.on_map, reliable, callback_group=sensors)
         self.create_subscription(OccupancyGrid, "/global_costmap/costmap", self.on_costmap,
                                  reliable, callback_group=sensors)
@@ -166,10 +159,9 @@ class BlindSearch(Node):
         self.create_subscription(LaserScan, f"/{self.robot}/scan", self.on_scan,
                                  QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT),
                                  callback_group=sensors)
-        self.create_subscription(CameraInfo, f"/{self.robot}/{cfg['camera']['camera_info_topic']}",
-                                 self.on_camera_info, best_effort, callback_group=sensors)
-        self.create_subscription(Image, f"/{self.robot}/{cfg['camera']['image_topic']}",
-                                 self.on_image, best_effort, callback_group=images)
+        # reliable, depth 10: a frame is a few hundred bytes, and a lost one would break a confirm streak
+        self.create_subscription(ArucoDetection, f"/{self.robot}/{cfg['camera']['detections_topic']}",
+                                 self.on_detections, QoSProfile(depth=10), callback_group=images)
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self, spin_thread=True)
         self.nav = ActionClient(self, NavigateToPose, "/navigate_to_pose")
@@ -197,28 +189,16 @@ class BlindSearch(Node):
     def on_scan(self, msg):
         self.scan = msg
 
-    def on_camera_info(self, msg):
-        if self.camera_matrix is None and msg.k[0] > 0:
-            self.camera_matrix = np.array(msg.k, dtype=float).reshape(3, 3)
-            self.dist_coeffs = np.array(msg.d, dtype=float) if len(msg.d) else np.zeros(5)
-            self.get_logger().info(f"Camera intrinsics from {msg.width}x{msg.height} camera_info")
-
     def is_still(self) -> bool:
         cam = self.cfg["camera"]
         return abs(self.twist[0]) < cam["still_linear_mps"] and abs(self.twist[1]) < cam["still_angular_radps"]
 
-    def on_image(self, msg):
-        if self.camera_matrix is None:
-            if time.monotonic() - self.started < 3.0:
-                return
-            self.camera_matrix, self.dist_coeffs = default_intrinsics(
-                msg.width, msg.height, math.radians(self.cfg["camera"]["hfov_deg"]))
-            self.get_logger().warning("No camera_info: using the ideal pinhole from hfov_deg")
-        image = self.bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
-        corners, ids = self.detect(image)
+    def on_detections(self, msg):
+        """One decoded camera frame: the signs in it, each as a pose relative to the camera."""
         stamp_ns = Time.from_msg(msg.header.stamp).nanoseconds
         still = self.is_still()
-        detected = [int(i) for i in (ids.flatten() if ids is not None else []) if int(i) in self.key]
+        markers = [m for m in msg.markers if int(m.marker_id) in self.key]
+        detected = [int(m.marker_id) for m in markers]
         try:
             tf = self.tf_buffer.lookup_transform("map", msg.header.frame_id, msg.header.stamp,
                                                  timeout=Duration(seconds=0.15))
@@ -234,15 +214,13 @@ class BlindSearch(Node):
         q, p = tf.transform.rotation, tf.transform.translation
         R = quaternion_matrix(q.x, q.y, q.z, q.w)
         t = np.array([p.x, p.y, p.z])
-        if ids is not None:
-            for c, i in zip(corners, ids.flatten()):
-                if int(i) not in self.key:
-                    continue
-                obs = observe(c, self.marker_side, self.camera_matrix, self.dist_coeffs,
-                              R, t, stamp_ns, still)
-                if obs is not None:
-                    with self.lock:
-                        self.tracks[int(i)].add(obs)
+        for m in markers:
+            o, p_cam = m.pose.orientation, m.pose.position
+            obs = observe_pose(quaternion_matrix(o.x, o.y, o.z, o.w), (p_cam.x, p_cam.y, p_cam.z),
+                               R, t, stamp_ns, still)
+            if obs is not None:
+                with self.lock:
+                    self.tracks[int(m.marker_id)].add(obs)
         if grid is not None and abs(self.twist[1]) < self.cfg["camera"]["coverage_max_turn_radps"]:
             cam_yaw = math.atan2(R[1, 2], R[0, 2])  # optical z axis = viewing direction
             with self.lock:
@@ -626,7 +604,7 @@ class BlindSearch(Node):
         self.wait_until(lambda: self.grid is not None, 60, "/map (start make mapping)")
         self.wait_until(lambda: self.costmap is not None, 60, "/global_costmap/costmap (start make nav)")
         self.wait_until(lambda: self.tf_buffer.can_transform("map", self.base_frame, Time()), 30, "map TF")
-        self.wait_until(lambda: len(self.frames) > 3, 60, "camera frames (start make decode)")
+        self.wait_until(lambda: len(self.frames) > 3, 60, "camera detections (start make decode)")
         if not all(c.wait_for_server(timeout_sec=30) for c in (self.nav, self.spin_client, self.backup_client)):
             raise MissionError("Nav2 actions are not available (start make nav)")
 

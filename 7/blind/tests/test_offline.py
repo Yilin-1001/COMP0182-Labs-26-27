@@ -28,7 +28,8 @@ from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right
 import settings  # noqa: E402
 import spawn  # noqa: E402
 from sim_assets import arena_pose_to_world, load_task  # noqa: E402
-from vision import make_detector  # noqa: E402
+from vision import (default_intrinsics, make_detector, matrix_quaternion, observe,  # noqa: E402
+                    observe_pose, quaternion_matrix)
 
 ARENA = arena_name(os.environ.get("ARENA", ""))
 FILES = arena_files(ARENA)
@@ -182,6 +183,52 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(ids.ravel().tolist(), [7])
         np.testing.assert_allclose(corners[0].reshape(4, 2),
                                    [[300, 100], [419, 100], [419, 219], [300, 219]], atol=1.0)
+
+
+class DecoderInterfaceTests(unittest.TestCase):
+    """camera_decoder -> blind_search: marker poses relative to the camera instead of images."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(LAB / "packages/camera_decoder"))
+        try:
+            from camera_decoder import FeatureExtractor
+        except ImportError as error:  # PyAV missing: the course decoder cannot load
+            raise unittest.SkipTest(f"camera_decoder unavailable: {error}")
+        cls.side = 0.1
+        cls.extractor = FeatureExtractor(cls.side, "DICT_4X4_50", math.radians(60.0), ids={7, 23, 42})
+        image = np.full((480, 640, 3), 255, np.uint8)
+        image[150:270, 250:370] = DetectorTests.marker(42, 120)
+        image[300:360, 60:120] = DetectorTests.marker(9, 60)   # not one of the course's signs
+        cls.image = image
+
+    def test_a_frame_gives_only_the_course_signs_with_their_pose(self):
+        found = self.extractor.markers(cv2.cvtColor(self.image, cv2.COLOR_BGR2GRAY))
+        self.assertEqual([m[0] for m in found], [42])
+        _, R, t = found[0]
+        # 120 px of a 0.1 m square under a 60 deg, 640 px wide pinhole: about 0.46 m away, ahead
+        f = 320 / math.tan(math.radians(30))
+        self.assertAlmostEqual(float(t[2]), 0.1 * 120 / 120 * f / 120, delta=0.03)
+        self.assertGreater(float(-R[:, 2] @ (t / np.linalg.norm(t))), 0.95)  # the sign faces the camera
+
+    def test_empty_frame_is_still_a_frame(self):
+        self.assertEqual(self.extractor.markers(np.full((480, 640), 255, np.uint8)), [])
+
+    def test_map_observation_matches_the_image_path(self):
+        """Pose -> quaternion -> pose and the map observation equal those made from the image."""
+        _, R, t = self.extractor.markers(cv2.cvtColor(self.image, cv2.COLOR_BGR2GRAY))[0]
+        q = matrix_quaternion(R)
+        R_map_cam = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], float)  # optical frame of a camera facing +x
+        t_map_cam = np.array([1.0, 2.0, 0.16])
+        via_features = observe_pose(quaternion_matrix(*q), t, R_map_cam, t_map_cam, 5, True)
+        corners, ids = make_detector("DICT_4X4_50")(self.image)
+        K, D = default_intrinsics(640, 480, math.radians(60.0))
+        via_image = observe(corners[ids.ravel().tolist().index(42)], self.side, K, D, R_map_cam, t_map_cam, 5, True)
+        np.testing.assert_allclose(via_features.xy, via_image.xy, atol=1e-6)
+        np.testing.assert_allclose(via_features.facing, via_image.facing, atol=1e-6)
+        self.assertAlmostEqual(via_features.distance, via_image.distance, places=6)
+        self.assertLess(via_features.xy[0], 2.0)  # in front of the camera, which faces +x from x = 1
+        self.assertGreater(via_features.xy[0], 1.0)
 
 
 class EscapeTargetTests(unittest.TestCase):

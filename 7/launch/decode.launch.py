@@ -1,10 +1,16 @@
-"""make decode: the course camera decoder, behind a relay when the robot is reached by unicast.
+"""make decode: the robot camera for make blind, as ArUco poses (default) or as images.
 
-The decoder (packages/camera_decoder) drops FASTRTPS_DEFAULT_PROFILES_FILE, so on a network
-that blocks DDS multicast it cannot see the robot. With USE_SIM_TIME=false and a profile set
-in .env, scripts/camera_relay.py (which keeps the profile) republishes the robot's packets on
-/<robot>/camera/video_relayed and the decoder reads those instead. Otherwise (SIM, or a
-network where multicast works) this is the decoder launch unchanged.
+output:=features (default) runs scripts/camera_decoder.py: it decodes the H.264 stream with
+the course decoder class and publishes, per frame, only the markers' poses relative to the
+camera (aruco_opencv_msgs/ArucoDetection on /<robot>/camera/aruco_detections), no image.
+It keeps FASTRTPS_DEFAULT_PROFILES_FILE, so it needs no relay on a unicast-only network.
+
+output:=image is the course decoder launch (packages/camera_decoder: decoded images on
+/<robot>/camera/video_raw and the course ArUco reader), for make check and the like. That
+decoder drops FASTRTPS_DEFAULT_PROFILES_FILE, so on a network that blocks DDS multicast it
+cannot see the robot: with USE_SIM_TIME=false and a profile set in .env,
+scripts/camera_relay.py (which keeps the profile) republishes the robot's packets on
+/<robot>/camera/video_relayed and the decoder reads those instead.
 
 With USE_SIM_TIME=false it also publishes the camera's static TF from
 config/camera_mount_real.yaml: the robots' description has no camera frame, and without it
@@ -52,6 +58,22 @@ def _camera_tf(robot):
 def _actions(context):
     robot = LaunchConfiguration("robot_name").perform(context)
     use_sim_time = LaunchConfiguration("use_sim_time").perform(context)
+    output = LaunchConfiguration("output").perform(context)
+    actions = []
+    camera_tf = LaunchConfiguration("camera_tf").perform(context)
+    if camera_tf == "true" or (camera_tf == "auto" and use_sim_time == "false"):
+        actions.extend(_camera_tf(robot))
+    if output == "features":
+        print("[decode.launch] output: ArUco poses on camera/aruco_detections (no images)", flush=True)
+        cmd = ["python3", str(LAB / "scripts/camera_decoder.py"), "--robot-name", robot,
+               "--use-sim-time", use_sim_time]
+        for name in ("arena", "config"):
+            value = LaunchConfiguration(name).perform(context)
+            if value:
+                cmd += [f"--{name}", value]
+        actions.append(ExecuteProcess(cmd=cmd, name="camera_decoder", output="screen",
+                                      on_exit=[Shutdown(reason="camera_decoder closed")]))
+        return actions
     choice = LaunchConfiguration("camera_relay").perform(context)
     profile = os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE", "").strip()
     relay = choice == "true" or (choice == "auto" and use_sim_time == "false" and bool(profile))
@@ -59,10 +81,6 @@ def _actions(context):
           f"{f' (profile {profile})' if relay and profile else ''}", flush=True)
 
     decoder_args = {"robot_name": robot, "use_sim_time": use_sim_time}
-    actions = []
-    camera_tf = LaunchConfiguration("camera_tf").perform(context)
-    if camera_tf == "true" or (camera_tf == "auto" and use_sim_time == "false"):
-        actions.extend(_camera_tf(robot))
     if relay:
         decoder_args["input_topic"] = f"/{robot}/camera/video_relayed"
         actions.append(ExecuteProcess(
@@ -80,8 +98,13 @@ def generate_launch_description():
         DeclareLaunchArgument("robot_name", description="Full robot name, e.g. tb_ada"),
         DeclareLaunchArgument("use_sim_time", default_value="true", choices=["true", "false"]),
         DeclareLaunchArgument(
+            "output", default_value="features", choices=["features", "image"],
+            description="features: ArUco poses only (make blind); image: the course decoder's video_raw"),
+        DeclareLaunchArgument("arena", default_value="", description="practice or real (default: $ARENA)"),
+        DeclareLaunchArgument("config", default_value="", description="blind settings file (default: the arena's)"),
+        DeclareLaunchArgument(
             "camera_relay", default_value="auto", choices=["auto", "true", "false"],
-            description="auto: relay when USE_SIM_TIME=false and FASTRTPS_DEFAULT_PROFILES_FILE is set"),
+            description="output:=image only. auto: relay when USE_SIM_TIME=false and FASTRTPS_DEFAULT_PROFILES_FILE is set"),
         DeclareLaunchArgument(
             "camera_tf", default_value="auto", choices=["auto", "true", "false"],
             description="auto: publish the camera TF (config/camera_mount_real.yaml) when USE_SIM_TIME=false"),

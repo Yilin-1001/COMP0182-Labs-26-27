@@ -4,10 +4,10 @@
 # a 0.7-1.0 m corridor. Each change says what it was in the practice file.
 
 camera:
-  image_topic: camera/video_raw          # decoded frames from `make decode`
-  camera_info_topic: camera/camera_info  # Gazebo publishes this in SIM
-  hfov_deg: 60.0                         # used only if no camera_info arrives
-  marker_side_m: null                    # null: black_square_m from the task file
+  detections_topic: camera/aruco_detections  # ArUco poses per frame from `make decode` (no image)
+  camera_info_topic: camera/camera_info  # Gazebo publishes this in SIM (read by the decoder)
+  hfov_deg: 60.0                         # decoder: used only if no camera_info arrives
+  marker_side_m: null                    # decoder solvePnP; null: black_square_m from the task file
   still_linear_mps: 0.03                 # robot counts as stopped below these
   still_angular_radps: 0.15
   coverage_max_turn_radps: 0.6           # no coverage marks while turning faster

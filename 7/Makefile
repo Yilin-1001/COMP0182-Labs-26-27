@@ -152,8 +152,9 @@ mission: ## Run the autonomous marker mission with recorded poses
 		-r "__ns:=/$$ROBOT_NAME" -p "robot_name:=$$ROBOT_NAME" -p "use_sim_time:=$$USE_SIM_TIME"
 
 ##@ Blind search (Task 3 extension)
-decode: ## Decode the camera to /<robot>/camera/video_raw for make blind (REAL + unicast profile: via a relay)
-	@$(ROS_BASE) exec ros2 launch ./launch/decode.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME"
+decode: ## Decode the camera to ArUco poses on /<robot>/camera/aruco_detections for make blind (OUTPUT=image: video_raw)
+	@$(ROS_BASE) exec ros2 launch ./launch/decode.launch.py "robot_name:=$$ROBOT_NAME" "use_sim_time:=$$USE_SIM_TIME" \
+		"arena:=$$ARENA" $${BLIND_CONFIG:+"config:=$$BLIND_CONFIG"} $${OUTPUT:+"output:=$$OUTPUT"}
 
 blind: ## Find the signs without a map, read each entrance, park in the target room
 	@$(ROS_OVERLAY) exec python3 blind/blind_search.py --arena "$$ARENA" $${BLIND_CONFIG:+--config "$$BLIND_CONFIG"} --ros-args \

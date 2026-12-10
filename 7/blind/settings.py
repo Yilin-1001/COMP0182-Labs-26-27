@@ -54,6 +54,23 @@ def coverage_settings(cfg: dict) -> CoverageSettings:
         min_range=c["min_range"])
 
 
+def marker_task(cfg: dict, arena: str, sim: bool):
+    """(marker id -> fruit, black-square side in m, ArUco dictionary name) for SIM or REAL.
+
+    blind_search.py (the key) and scripts/camera_decoder.py (side and dictionary for
+    detection and solvePnP) both read it here, so they cannot disagree.
+    """
+    from arenas import arena_files  # scripts/ is on the path of both callers
+
+    key_file = arena_files(arena)["task"] if sim else LAB / "config/real_mission.yaml"
+    task = load(key_file)
+    key = {int(k): str(v) for k, v in task["marker_id_to_fruit"].items()}
+    side = cfg["camera"]["marker_side_m"] or task.get("markers", {}).get("black_square_m")
+    if not side:
+        raise ValueError(f"Set camera.marker_side_m in the blind settings (no size in {key_file.name})")
+    return key, float(side), task.get("marker_dictionary", "DICT_4X4_50")
+
+
 def room_look_method(cfg: dict) -> str:
     """How exploration finds rooms: "doors" (door midpoints) or "pockets" (the earlier room looks)."""
     method = cfg["mission"].get("room_look", "doors")

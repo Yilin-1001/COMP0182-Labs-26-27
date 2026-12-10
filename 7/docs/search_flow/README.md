@@ -82,13 +82,16 @@ core 内的点两种方法都能用；core 外的点只给 Safety net 用。
 
 ![相机视觉](images/fig2_vision.png)
 
-[`on_image()`](../../blind/blind_search.py) 在后台线程里处理 `camera/video_raw` 的每一帧：
+图像不经过 ROS 传给 blind search。`make decode` 起的 [`camera_decoder.py`](../../scripts/camera_decoder.py) 在解码端做完像素上的工作：
 
-1. 用 `DICT_4X4_50` 检测 ArUco，只保留任务里出现的 id。
-2. 查这一帧时间戳上的相机 TF。
-3. 用 PnP 算出牌子在地图里的位置和朝向（[`vision.py`](../../blind/vision.py)）。
+1. 用课程的解码器类（`decode_camera_h264.Decoder`，未改动）解出每一帧。
+2. 用 `DICT_4X4_50` 检测 ArUco，只保留任务里出现的 id。
+3. 用 solvePnP（IPPE_SQUARE）算出每块牌子相对相机的位姿。启动 3 秒内收不到 `camera_info` 时，按 `hfov_deg = 60°` 构造理想针孔内参。
+4. 每一帧发一条 `aruco_opencv_msgs/ArucoDetection` 到 `camera/aruco_detections`：header 是这一帧的时间戳和相机光学坐标系，`markers[]` 是 id 和相机坐标系下的位姿。没有牌子的帧也发（`markers` 为空），④⑤ 要数连续帧。
 
-启动 3 秒内收不到 `camera_info` 时，按 `hfov_deg = 60°` 构造理想针孔内参。
+一帧几百字节，原来的 `camera/video_raw`（640×480 BGR，15 fps 约 14 MB/s）不再发布。需要图像时用 `make decode OUTPUT=image`（课程解码器）。
+
+[`on_detections()`](../../blind/blind_search.py) 在后台线程里处理每一条：查这一帧时间戳上的相机 TF，把相机坐标系下的位姿换到地图里，得到牌子的位置和朝向（[`vision.observe_pose`](../../blind/vision.py)）。
 
 每帧更新三份数据，后面的步骤只读它们：
 
