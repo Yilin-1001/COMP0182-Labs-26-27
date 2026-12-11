@@ -141,7 +141,8 @@ class BlindSearch(Node):
         self.entrances: dict[int, dict] = {}   # marker id -> confirmed entrance record
         self.sign_axes: dict[int, tuple] = {}  # marker id -> (sign xy, facing) of a confirmed sign
         self.room_boxes: dict = {}             # marker id -> RoomBox: floor of a confirmed room
-        self.deferred: dict[int, int] = {}     # marker id -> observation count when deferred
+        self.deferred: dict[int, tuple] = {}   # marker id -> (observation count, stops reached) when deferred
+        self.stops_reached = 0                 # exploration stops arrived at (a deferred sign waits for the next)
         self.scan = None
         self.debug_poses: dict[str, tuple] = {}
         self.result: dict = {"stops": [], "entrances": {}}
@@ -268,12 +269,24 @@ class BlindSearch(Node):
         limit = self.cfg["mission"]["max_confirm_attempts"]
         candidates = [mid for mid in self.key if self.sighted(mid) and not self.confirmed(mid)
                       and self.confirm_attempts.get(mid, 0) < limit
-                      and self.observation_count(mid) >= self.deferred.get(mid, -10) + 10]
+                      and self._deferral_over(mid)]
         if not candidates:
             return None
         x, y, _ = self.robot_pose()
         with self.lock:
             return min(candidates, key=lambda mid: float(np.hypot(*(self.tracks[mid].estimate()[0] - (x, y)))))
+
+    def _deferral_over(self, mid):
+        """A deferred sign is tried again once seen 10 more times and from the next stop.
+
+        Counting frames alone let it interrupt every new exploration goal at once: the real
+        camera sends 24 frames a second, so ten more sightings came within half a second of
+        each deferral, and the robot re-planned the same stop seven times without moving.
+        """
+        if mid not in self.deferred:
+            return True
+        count, stops = self.deferred[mid]
+        return self.observation_count(mid) >= count + 10 and self.stops_reached > stops
 
     def wait_future(self, future, timeout):
         deadline = time.monotonic() + timeout
@@ -662,7 +675,7 @@ class BlindSearch(Node):
             if view is None:
                 if trip == 0:
                     # not a failed trip: wait for more observations / map, keep exploring
-                    self.deferred[mid] = self.observation_count(mid)
+                    self.deferred[mid] = (self.observation_count(mid), self.stops_reached)
                     self.log(f"CONFIRM {label}: no safe entrance view yet; deferred until seen more")
                     return False
                 break
@@ -809,6 +822,7 @@ class BlindSearch(Node):
                     break
                 continue
             failures = 0
+            self.stops_reached += 1
             if room is not None:
                 (exited if kind == "exit" else inspected).append(room.centroid)
             self.dwell()
@@ -816,12 +830,12 @@ class BlindSearch(Node):
     def revisit_seen_signs(self, deadline):
         """Before giving up: go back for each sign seen but not confirmed.
 
-        A sign seen once, from far or at an angle, is deferred until seen ten more times,
-        and one whose entrance trips failed is not tried again; if exploration then runs
-        out of stops, it was lost although the camera had found it. Here it gets one more
-        entrance attempt, and if there is still no safe entrance view, the robot first goes
-        to look at it from in front (sign_look_pose) to see it closer and map the floor in
-        front of it, then tries the entrance again.
+        A sign seen once, from far or at an angle, is deferred until seen ten more times
+        from the next exploration stop, and one whose entrance trips failed is not tried
+        again; if exploration then runs out of stops, it was lost although the camera had
+        found it. Here it gets one more entrance attempt, and if there is still no safe
+        entrance view, the robot first goes to look at it from in front (sign_look_pose)
+        to see it closer and map the floor in front of it, then tries the entrance again.
         """
         limit = self.cfg["mission"]["max_confirm_attempts"]
         for mid in sorted(self.key, key=lambda i: -self.observation_count(i)):
