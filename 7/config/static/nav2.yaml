@@ -136,7 +136,9 @@ velocity_smoother:
     smoothing_frequency: 20.0
     feedback: OPEN_LOOP
     max_velocity: [$(var max_speed_mps), 0.0, $(var max_turn_rate_radps)]
-    min_velocity: [0.0, 0.0, -$(var max_turn_rate_radps)]
+    # x below 0: BackUp drives through this smoother; with 0.0 every back-up stalled until
+    # "Exceeded time allowance". The controller itself never reverses (allow_reversing: false)
+    min_velocity: [-$(var max_speed_mps), 0.0, -$(var max_turn_rate_radps)]
     max_accel: [1.0, 0.0, 0.5]
     max_decel: [-1.0, 0.0, -0.5]
     velocity_timeout: 0.5
