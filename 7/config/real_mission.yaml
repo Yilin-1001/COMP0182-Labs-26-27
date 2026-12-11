@@ -7,7 +7,7 @@ marker_id_to_fruit:
   42: strawberry
 
 markers:
-  black_square_m: 0.12   # measured 2026-12-10: side of the black ArUco square (not the board);
+  black_square_m: 0.14   # 14 cm (2026-12-11; was 0.12): side of the black ArUco square (not the board);
                          # blind search uses it when camera.marker_side_m is null
 
 # record [x, y, yaw] in the map frame, in metres and radians
