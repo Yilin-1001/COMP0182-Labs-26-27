@@ -23,7 +23,8 @@ controller_server:
     progress_checker:
       plugin: nav2_controller::SimpleProgressChecker
       required_movement_radius: 0.05
-      movement_time_allowance: 10.0
+      # translation only: a turn in place does not count, so allow a slow U-turn first
+      movement_time_allowance: $(var progress_time_allowance_s)
     goal_checker:
       plugin: nav2_controller::SimpleGoalChecker
       xy_goal_tolerance: $(var goal_position_tolerance_m)
@@ -37,7 +38,7 @@ controller_server:
       min_approach_linear_velocity: 0.03
       regulated_linear_scaling_min_speed: 0.03
       rotate_to_heading_angular_vel: $(var max_turn_rate_radps)
-      max_angular_accel: 0.5
+      max_angular_accel: $(var max_turn_accel_radps2)
       use_collision_detection: true
       allow_reversing: false
       use_rotate_to_heading: true
@@ -129,7 +130,7 @@ behavior_server:
       plugin: nav2_behaviors/Wait
     max_rotational_vel: $(var max_turn_rate_radps)
     min_rotational_vel: 0.1
-    rotational_acc_lim: 0.5
+    rotational_acc_lim: $(var max_turn_accel_radps2)
 
 velocity_smoother:
   ros__parameters:
@@ -139,8 +140,8 @@ velocity_smoother:
     # x below 0: BackUp drives through this smoother; with 0.0 every back-up stalled until
     # "Exceeded time allowance". The controller itself never reverses (allow_reversing: false)
     min_velocity: [-$(var max_speed_mps), 0.0, -$(var max_turn_rate_radps)]
-    max_accel: [1.0, 0.0, 0.5]
-    max_decel: [-1.0, 0.0, -0.5]
+    max_accel: [1.0, 0.0, $(var max_turn_accel_radps2)]
+    max_decel: [-1.0, 0.0, -$(var max_turn_accel_radps2)]
     velocity_timeout: 0.5
     odom_topic: /$(var agent_name)/odom
 

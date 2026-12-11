@@ -74,9 +74,10 @@ def _nodes(context):
         SetLaunchConfiguration("collision_footprint", footprint),
         SetLaunchConfiguration("planner_footprint", square),
     ]
-    # costmap obstacle layer ranges, unless the tuning file sets them
+    # costmap obstacle layer ranges, progress time and turn acceleration, unless the tuning file sets them
     actions.extend(SetLaunchConfiguration(key, value) for key, value in (
-        ("obstacle_mark_range_m", "3.4"), ("obstacle_clear_range_m", "3.5")))
+        ("obstacle_mark_range_m", "3.4"), ("obstacle_clear_range_m", "3.5"),
+        ("progress_time_allowance_s", "10.0"), ("max_turn_accel_radps2", "0.5")))
     actions.extend(SetLaunchConfiguration(key, str(value)) for key, value in tuning.items())
     actions.append(
         Node(

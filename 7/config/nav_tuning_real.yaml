@@ -29,6 +29,16 @@ max_speed_mps: 0.15
 # rotation speed and angular velocity limit in radians per second
 max_turn_rate_radps: 0.5
 
+# angular acceleration limit (controller, velocity smoother, Spin) in rad/s^2; default 0.5.
+# With 0.5 a 45 deg turn took 2.6 s on the real robot (it never reaches max_turn_rate) and a
+# U-turn about 7.5 s
+max_turn_accel_radps2: 1.0
+
+# Nav2 aborts a goal when the robot moves less than 5 cm in this many seconds (default 10).
+# Turning in place does not count: on the real robot almost every goal behind the robot failed
+# at 10 s ("Failed to make progress") while it was still turning, then worked on the retry
+progress_time_allowance_s: 30.0
+
 # distance in metres ahead on the path used by the controller
 path_lookahead_m: 0.25
 
