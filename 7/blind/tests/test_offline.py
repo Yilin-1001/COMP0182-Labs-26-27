@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 import time
 import unittest
+import xml.etree.ElementTree as ET
 
 import cv2
 import numpy as np
@@ -27,7 +28,7 @@ from grid import Grid, escape_target, inflate, line_of_sight, on_wall, passable,
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 import settings  # noqa: E402
 import spawn  # noqa: E402
-from sim_assets import arena_pose_to_world, load_task  # noqa: E402
+from sim_assets import add_markers, arena_pose_to_world, load_task  # noqa: E402
 from vision import (default_intrinsics, make_detector, matrix_quaternion, observe,  # noqa: E402
                     observe_pose, quaternion_matrix)
 
@@ -49,6 +50,37 @@ def nav_cost(distance: float) -> int:
 
 def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
+
+
+class MarkerScaleTests(unittest.TestCase):
+    def test_spawned_marker_matches_pnp_scale(self):
+        for arena, expected in (("practice", 0.18), ("real", 0.14)):
+            files = arena_files(arena)
+            task = load_task(files["task"])
+            cfg = settings.load(settings.config_path(arena))
+            ids, side, _ = settings.marker_task(cfg, arena, sim=True)
+            xml = add_markers(files["world"].read_text(), json.loads(files["geometry"].read_text()),
+                              task, LAB / "models")
+            world = ET.fromstring(xml).find("world")
+            for station, placement in task["markers"]["placements"].items():
+                with self.subTest(arena=arena, station=station):
+                    include = world.find(f"include[name='lab7_marker_{station}']")
+                    folder = LAB / "models" / include.findtext("uri").removeprefix("model://")
+                    model = ET.parse(folder / "model.sdf")
+                    board = list(map(float, model.findtext(".//plane/size").split()))
+                    self.assertEqual(board, [task["markers"]["board_size_m"]] * 2)
+                    material = next((folder / "materials/scripts").glob("*.material")).read_text()
+                    self.assertIn("material " + model.findtext(".//script/name"), material)
+                    texture, = [line.split()[1] for line in material.splitlines()
+                                if line.strip().startswith("texture ")]
+                    img = cv2.imread(str(folder / "materials/textures" / texture), cv2.IMREAD_GRAYSCALE)
+                    _, detected = make_detector(task["marker_dictionary"])(img)
+                    self.assertEqual(detected.flatten().tolist(), [placement["id"]])
+                    self.assertIn(placement["id"], ids)
+                    _, _, w, h = cv2.boundingRect((img < 128).astype(np.uint8))
+                    self.assertAlmostEqual(side, expected)
+                    self.assertAlmostEqual(board[0] * w / img.shape[1], side)
+                    self.assertAlmostEqual(board[1] * h / img.shape[0], side)
 
 
 class SimArena:

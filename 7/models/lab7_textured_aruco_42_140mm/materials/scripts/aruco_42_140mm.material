@@ -1,0 +1,17 @@
+material Lab7Textured/ArUco42_140mm
+{
+  technique
+  {
+    pass
+    {
+      lighting off
+      ambient 1 1 1 1
+      diffuse 1 1 1 1
+      texture_unit
+      {
+        texture aruco_42_140mm.png
+        filtering none
+      }
+    }
+  }
+}
