@@ -78,7 +78,7 @@ from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 from coverage import CameraCoverage, next_room_look  # noqa: E402
 from doors import detect_doors, next_door_look  # noqa: E402
 from escape import choose_twist  # noqa: E402
-from grid import escape_target, Grid, line_of_sight, reachable_mask, wall_facing  # noqa: E402
+from grid import escape_target, Grid, line_of_sight, on_wall, reachable_mask, wall_facing  # noqa: E402
 from arenas import arena_name  # noqa: E402
 import settings  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
@@ -930,8 +930,16 @@ class BlindSearch(Node):
             rng, origin, bearing = measured_range
             cam_range = math.hypot(cam_xy[0] - origin[0], cam_xy[1] - origin[1])
             lidar = {"lidar_range_m": round(rng, 3), "camera_range_m": round(cam_range, 3)}
+            lidar_xy = np.array([origin[0] + rng * math.cos(bearing), origin[1] + rng * math.sin(bearing)])
+            radius = self.cfg["park"]["on_wall_m"]
             if abs(rng - cam_range) <= self.cfg["park"]["lidar_agree_m"]:
-                fused_xy = np.array([origin[0] + rng * math.cos(bearing), origin[1] + rng * math.sin(bearing)])
+                fused_xy = lidar_xy
+            elif on_wall(grid, *lidar_xy, radius) and grid.is_free(*cam_xy):
+                # the sign hangs on a wall: the LiDAR return is on the mapped wall, while the
+                # camera put it on open floor (PnP ranges scale with an uncalibrated focal length)
+                fused_xy, lidar["used"] = lidar_xy, "lidar_on_wall"
+                self.get_logger().warning(f"PARK: LiDAR {rng:.2f} m and camera {cam_range:.2f} m disagree; "
+                                          "using the LiDAR range (its return is on the mapped wall)")
             else:
                 self.get_logger().warning(f"PARK: LiDAR {rng:.2f} m and camera {cam_range:.2f} m disagree; "
                                           "keeping the camera position")

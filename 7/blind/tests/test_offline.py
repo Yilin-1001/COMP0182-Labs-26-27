@@ -23,7 +23,7 @@ from arenas import arena_files, arena_name  # noqa: E402
 from escape import choose_twist, footprint_clearance  # noqa: E402
 from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
 from doors import detect_doors, next_door_look  # noqa: E402
-from grid import Grid, escape_target, inflate, line_of_sight, passable, wall_facing  # noqa: E402
+from grid import Grid, escape_target, inflate, line_of_sight, on_wall, passable, wall_facing  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 import settings  # noqa: E402
 import spawn  # noqa: E402
@@ -108,6 +108,16 @@ class GeometryTests(unittest.TestCase):
             self.assertIsNotNone(est, station)
             err = math.degrees(math.acos(np.clip(np.dot(est, n), -1, 1)))
             self.assertLess(err, 5.0, station)
+
+    def test_park_prefers_the_lidar_return_on_the_sign_wall(self):
+        """Real run: the camera put the sign 0.58 m short of its wall (LiDAR 1.47 m, camera 0.89 m).
+        The LiDAR return lies on the mapped wall and the camera position on open floor."""
+        radius = CFG["park"]["on_wall_m"]
+        for station, (_, m, n) in SimArena.markers().items():
+            short = m + 0.58 * SimArena.scale * 2 * n   # 0.58 m on the real-size arena
+            self.assertTrue(on_wall(SimArena.grid, *m, radius), station)
+            self.assertTrue(SimArena.grid.is_free(*short), station)
+            self.assertFalse(on_wall(SimArena.grid, *short, radius), station)
 
     def test_view_and_park_poses_match_the_course_stations(self):
         for station, (_, m, n) in SimArena.markers().items():

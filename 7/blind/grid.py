@@ -184,6 +184,21 @@ def line_of_sight(grid: Grid, a, b, stop_short: float = 0.12) -> bool:
     return not bool(np.any(vals >= grid.occupied_threshold))
 
 
+def on_wall(grid: Grid, x: float, y: float, radius: float = 0.1) -> bool:
+    """A mapped wall cell lies within radius of (x, y)."""
+    ix, iy = grid.to_cell(x, y)
+    r = int(math.ceil(radius / grid.resolution))
+    x0, x1 = max(0, int(ix) - r), min(grid.width, int(ix) + r + 1)
+    y0, y1 = max(0, int(iy) - r), min(grid.height, int(iy) + r + 1)
+    if x0 >= x1 or y0 >= y1:
+        return False
+    cy, cx = np.nonzero(grid.occupied[y0:y1, x0:x1])
+    if not len(cx):
+        return False
+    wx, wy = grid.to_world(cx + x0, cy + y0)
+    return bool(np.min(np.hypot(wx - x, wy - y)) <= radius)
+
+
 def wall_facing(grid: Grid, x: float, y: float, toward, radius: float = 0.25):
     """Unit normal of the wall surface near (x, y), pointing to the side of ``toward``.
 

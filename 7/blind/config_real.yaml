@@ -87,6 +87,8 @@ room:
 park:                                    # camera + LiDAR check of the sign before parking
   lidar_half_width_deg: 3.0              # LiDAR beams within this of the camera bearing
   lidar_agree_m: 0.2                     # use the LiDAR range when camera and LiDAR agree this well; was 0.30
+  on_wall_m: 0.1                         # (scale) disagreeing: use the LiDAR range if its return is this near
+                                         # a mapped wall and the camera put the sign on open floor
 
 recovery:                                # getting clear of a wall before a retry
   wall_clearance: 0.2                    # (scale) escape until the nearest LiDAR return is this far; was 0.30
