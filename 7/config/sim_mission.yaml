@@ -1,4 +1,4 @@
-target_fruit: apple
+target_fruit: banana
 
 # record [x, y, yaw] in the map frame, in metres and radians
 # record the start and both poses in each room
