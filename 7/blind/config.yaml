@@ -10,7 +10,7 @@ camera:
   still_angular_radps: 0.15
   coverage_max_turn_radps: 0.6           # no coverage marks while turning faster
 
-coverage:                                # question 3: camera-aware search
+coverage:                                # camera-aware search
   max_range: 3.0                         # a sign counts as readable up to this range
   max_incidence_deg: 50.0                # and at most this far off frontal
   fov_fraction: 0.8
@@ -52,7 +52,7 @@ vision:                                  # which PnP observations count
   estimate_max_view_deg: 60.0
   wall_facing_agree_deg: 35.0            # use the map's wall normal as facing if it agrees with PnP
 
-room:                                    # questions 1 and 2
+room:
   side_cap: 2.0                          # (scale) lateral free run that means "corridor"
   near_wall_t: 0.30                      # (scale) this close to the sign is still its wall: no door line
   door_sustain: 0.10                     # the side must stay open this far to be the door line

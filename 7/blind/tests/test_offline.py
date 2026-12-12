@@ -22,7 +22,7 @@ sys.path[:0] = [str(LAB / "blind"), str(LAB / "scripts")]
 
 from arenas import arena_files, arena_name  # noqa: E402
 from escape import choose_twist, footprint_clearance  # noqa: E402
-from coverage import CameraCoverage, CoverageSettings, next_room_look  # noqa: E402
+from coverage import CameraCoverage, CoverageSettings, next_room_look, split_free  # noqa: E402
 from doors import detect_doors, next_door_look  # noqa: E402
 from grid import Grid, escape_target, inflate, line_of_sight, on_wall, passable, wall_facing  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
@@ -183,6 +183,43 @@ class GeometryTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_room_interiors_are_pockets_and_observation_poses_are_outside(self):
+        """A narrow door must not merge even a wide room into the corridor."""
+        grid, s = SimArena.grid, SimArena.coverage
+        core, pockets = split_free(grid, s.pocket_opening_radius, s.pocket_min_area)
+        self.assertFalse((core & pockets).any())
+        for station, poses in SimArena.task["stations"].items():
+            with self.subTest(station=station):
+                ix, iy = grid.to_cell(*SimArena.world(poses["entry_pose_arena"])[:2])
+                self.assertTrue(pockets[iy, ix])
+                ix, iy = grid.to_cell(*SimArena.world(poses["observation_pose_arena"])[:2])
+                self.assertFalse(pockets[iy, ix])
+
+    def test_partial_map_without_a_corridor_keeps_known_floor_searchable(self):
+        data = np.full((20, 20), -1, dtype=np.int16)
+        data[3:17, 6:14] = 0  # 0.40 m wide, too narrow for the 0.60 m disk
+        grid = Grid(data, 0.05, 0.0, 0.0)
+        core, pockets = split_free(grid, opening_radius=0.30, min_area=0.05)
+        self.assertFalse(core.any())
+        np.testing.assert_array_equal(pockets, grid.free)
+
+    def test_safety_net_uses_pockets_when_outside_stops_are_exhausted(self):
+        grid, costmap, s = SimArena.grid, SimArena.costmap, SimArena.coverage
+        coverage = CameraCoverage(grid.resolution, s)
+        start = SimArena.world(SimArena.task["start"]["pose_arena"])[:2]
+        _, pockets = split_free(grid, s.pocket_opening_radius, s.pocket_min_area)
+        wx, wy = coverage.candidates(grid, costmap, start)
+        ix, iy = grid.to_cell(wx, wy)
+        outside = ~pockets[iy, ix]
+        blocked = list(zip(wx[outside], wy[outside]))
+        for blacklist, tier in (([], "outside"), (blocked, "inside")):
+            with self.subTest(tier=tier):
+                stop = coverage.next_view(grid, costmap, start, blacklist=blacklist)
+                self.assertIsNotNone(stop)
+                self.assertEqual(stop[5], tier)
+                ix, iy = grid.to_cell(*stop[:2])
+                self.assertEqual(pockets[iy, ix], tier == "inside")
+
     def test_safety_net_heads_for_unmapped_space_once_every_wall_is_seen(self):
         """A 2 x 2.5 m area whose walls the camera has all seen, with a gap to unmapped space:
         the safety net still has somewhere to go (the gap), instead of ending the search."""
@@ -638,8 +675,7 @@ class SearchTests(unittest.TestCase):
     def test_no_stop_inside_a_confirmed_room(self):
         """Once a sign is confirmed its room holds nothing more to find: no exploration stop on its floor.
 
-        On the growing map the front half of a room counts as corridor for the pocket split,
-        so only the measured room box keeps the safety net out of it.
+        On a growing map, the room box also covers doorway cells outside the pocket.
         """
         rooms = {mid: (m, n, SimArena.door(s), SimArena.half_width(s)) for s, (mid, m, n) in SimArena.markers().items()}
         for progressive in (False, True):

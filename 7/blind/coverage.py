@@ -21,8 +21,8 @@ Two tiers keep it fast but complete:
 2. "inside": stops anywhere reachable, including inside pockets, as a safety
    net for signs that cannot be seen from the corridor.
 
-Pockets are free space that a morphological opening cuts off from the largest
-open region, i.e. rooms behind a doorway or passages narrower than the corridor.
+Pockets are free cells beyond the main corridor. Erode the floor to separate
+narrow doorways, select the largest component, then dilate only that component.
 
 The search ends when no reachable stop can see any unseen wall or unknown
 space, so it cannot loop forever: the wall cells and the unmapped area are
@@ -63,36 +63,29 @@ class CoverageSettings:
 
 
 def pocket_mask(grid: Grid, opening_radius: float, min_area: float) -> np.ndarray:
-    """Free cells outside the main open area after a morphological opening.
-
-    The opening erases passages narrower than 2 * opening_radius, so rooms
-    behind a doorway either vanish or split off from the largest open region.
-    """
+    """Room-like free space left outside the restored corridor."""
     return split_free(grid, opening_radius, min_area)[1]
 
 
 def split_free(grid: Grid, opening_radius: float, min_area: float):
     """(corridor core, pockets) of the free space.
 
-    core: the largest region the opening disk sweeps, *not* grown back. The disk
-    cannot pass a doorway narrower than its diameter, so the core stops about at
-    the door line; it is where a stop that looks *into* a room may stand.
-    pockets: free cells outside the core grown back by the disk radius (rooms).
-    Growing back keeps corridor corners out of the pockets, but it also hands
-    the front part of every room to the corridor, which is why stops are taken
-    from the core instead.
+    Core cells are disk centres in the largest connected part of the eroded
+    floor. Dilating that core once restores the corridor footprint. Remaining
+    free regions above the area threshold are pockets. If no disk fits on a
+    partial map, keep all known floor available to the inside search.
     """
     free = grid.free.astype(np.uint8)
     r = max(1, int(round(opening_radius / grid.resolution)))
     disk = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
-    opened = cv2.morphologyEx(free, cv2.MORPH_OPEN, disk)
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=4)
+    # Select before dilation: growing every component can reconnect rooms
+    # through doorways too narrow for the disk to pass.
+    eroded = cv2.erode(free, disk)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(eroded, connectivity=4)
     if count <= 1:
         return np.zeros(free.shape, dtype=bool), free.astype(bool)
     main = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
     core = labels == main
-    # grow the main region back by the opening radius: corners of the corridor
-    # that only the disk could not reach are still "outside"
     main_region = cv2.dilate(core.astype(np.uint8), disk) > 0
     pockets = (free > 0) & ~main_region
     count, labels, stats, _ = cv2.connectedComponentsWithStats(pockets.astype(np.uint8), connectivity=8)
@@ -233,8 +226,8 @@ class CameraCoverage:
         walls of a room whose sign is confirmed no longer count, and no stop is
         placed inside it.
         room_boxes: the measured floors of those rooms (room_geometry.RoomBox).
-        The pocket split hands the front part of every room to the corridor, so
-        the pocket of a confirmed room misses its front half; the box covers it.
+        The restored corridor can extend into a doorway. The room box also
+        covers that part of a confirmed room on a partial map.
         """
         s = self.settings
         unseen = self.unseen_faces(grid)
