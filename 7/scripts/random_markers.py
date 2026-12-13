@@ -15,8 +15,9 @@ head-on. The faces are found from the arena's wall boxes:
 
 The boards are drawn uniformly over the allowed face length, at least
 --min-separation apart, BOARD_OFFSET_M off the wall (as in the fixed task file),
-and at most one per room (ROOMS; the central corridor counts as one room). A sign
-is in the room that holds the floor just in front of it.
+and at most one per room (ROOMS: the three front and three rear rooms). Everything
+else is the corridor: the open floor around start A, side bays included, which also
+takes at most one. A sign is in the room that holds the floor just in front of it.
 
   python3 scripts/random_markers.py --arena real --seed 3
   python3 scripts/random_markers.py --arena real --seed 1 --count 6   # one sheet, seeds 1..6
@@ -44,39 +45,39 @@ VIEW_MIN_M = 0.30        # the robot must be able to stand this far ...
 VIEW_MAX_M = 1.00        # ... up to this far straight in front of the board
 VIEW_MARGIN_M = 0.05     # extra clearance at that viewing point, over the inscribed radius
 NAV_TUNING = {"practice": LAB / "config/nav_tuning.yaml", "real": LAB / "config/nav_tuning_real.yaml"}
+ROOM_RGBA = (0.70, 0.62, 0.86, 0.35)      # light purple
+CORRIDOR_RGBA = (1.00, 0.80, 0.50, 0.35)  # light orange
+REACH_COLOUR = "#2e7d32"
 FRUIT_COLOUR = {"banana": "#d9a400", "apple": "#2ca02c", "strawberry": "#d62728"}
 OUT_DIR = LAB / "docs/figures/random_markers"
 CORRIDOR = "corridor"
-# Rooms as arena-frame boxes [x0, y0, x1, y1], first match wins; the rest of the floor
-# is the corridor. A room's door line is where its dividers end (front y 1.0 / rear
-# y 2.0 in the real arena); a side bay ends at its protrusions' tips.
+# Rooms as unions of arena-frame boxes [x0, y0, x1, y1]; the rest of the floor is the
+# corridor. A room's door line is where its dividers end (front y 1.0 / rear y 2.0 in
+# the real arena). The floor beside a protrusion, facing the corridor, is not a room:
+# the side bays between protrusions are corridor.
 ROOMS = {
     "real": {
-        "left_bay": [0.17, 0.87, 0.67, 1.915],
-        "right_bay": [2.51, 1.085, 3.01, 1.915],
-        "rear_left": [0.17, 2.0, 1.17, 2.83],
-        "rear_mid": [1.34, 2.0, 1.84, 2.83],
-        "rear_right": [2.01, 2.0, 3.01, 2.83],
-        "front_left": [0.17, 0.17, 1.17, 1.0],
-        "front_mid": [1.34, 0.17, 1.84, 1.0],
-        "front_right": [2.01, 0.17, 3.01, 1.0],
+        "rear_left": [[0.17, 2.085, 1.17, 2.83], [0.67, 2.0, 1.17, 2.085]],
+        "rear_mid": [[1.34, 2.0, 1.84, 2.83]],
+        "rear_right": [[2.01, 2.085, 3.01, 2.83], [2.01, 2.0, 2.51, 2.085]],
+        "front_left": [[0.17, 0.17, 1.17, 0.7], [0.67, 0.7, 1.17, 1.0]],
+        "front_mid": [[1.34, 0.17, 1.84, 1.0]],
+        "front_right": [[2.01, 0.17, 3.01, 0.915], [2.01, 0.915, 2.51, 1.0]],
     },
     "practice": {
-        "left_bay": [0.3, 1.9, 1.4, 4.04],
-        "right_bay": [5.0, 1.9, 6.05, 4.04],
-        "rear_left": [0.3, 3.9, 2.35, 5.6],
-        "rear_mid": [2.65, 3.9, 3.7, 5.6],
-        "rear_right": [4.0, 3.9, 6.05, 5.6],
-        "front_left": [0.3, 0.3, 2.35, 2.0],
-        "front_mid": [2.65, 0.3, 3.7, 2.0],
-        "front_right": [4.0, 0.3, 6.05, 2.0],
+        "rear_left": [[0.3, 4.34, 2.35, 5.6], [1.4, 3.9, 2.35, 4.34]],
+        "rear_mid": [[2.65, 3.9, 3.7, 5.6]],
+        "rear_right": [[4.0, 4.34, 6.05, 5.6], [4.0, 3.9, 5.0, 4.34]],
+        "front_left": [[0.3, 0.3, 2.35, 1.6], [1.4, 1.6, 2.35, 2.0]],
+        "front_mid": [[2.65, 0.3, 3.7, 2.0]],
+        "front_right": [[4.0, 0.3, 6.05, 1.6], [4.0, 1.6, 5.0, 2.0]],
     },
 }
 
 
 def room_of(arena, x, y):
-    for name, (x0, y0, x1, y1) in ROOMS[arena].items():
-        if x0 <= x <= x1 and y0 <= y <= y1:
+    for name, boxes in ROOMS[arena].items():
+        if any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in boxes):
             return name
     return CORRIDOR
 
@@ -250,22 +251,31 @@ def generate(arena, seed, min_sep=0.5, distinct_faces=False):
 def plot(ax, result, ctx, show_fixed=True, compact=False):
     from matplotlib.patches import FancyArrow, Rectangle
 
-    geometry, task, (xs, ys, _, mask), spans = ctx
+    geometry, task, (xs, ys, clear, mask), spans = ctx
     w, h = geometry["arena_size_m"]
-    ax.imshow(np.where(mask.T, 1.0, np.nan), origin="lower", cmap="Greens", vmin=0, vmax=6,
-              extent=(xs[0] - GRID_M / 2, xs[-1] + GRID_M / 2, ys[0] - GRID_M / 2, ys[-1] + GRID_M / 2),
-              interpolation="nearest", zorder=0)
+    arena = result["arena"]
+    extent = (xs[0] - GRID_M / 2, xs[-1] + GRID_M / 2, ys[0] - GRID_M / 2, ys[-1] + GRID_M / 2)
+    # floor tint: rooms purple, corridor orange (one fruit each)
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    in_room = np.zeros(X.shape, bool)
+    for boxes in ROOMS[arena].values():
+        for x0, y0, x1, y1 in boxes:
+            in_room |= (X >= x0) & (X <= x1) & (Y >= y0) & (Y <= y1)
+    tint = np.zeros(X.shape + (4,))
+    tint[in_room & (clear > 0)] = ROOM_RGBA
+    tint[~in_room & (clear > 0)] = CORRIDOR_RGBA
+    ax.imshow(tint.transpose(1, 0, 2), origin="lower", extent=extent, interpolation="nearest", zorder=0)
+    ax.contour(xs, ys, mask.T.astype(float), levels=[0.5], colors=REACH_COLOUR, linewidths=0.8,
+               zorder=1)
     for x0, y0, x1, y1 in rects(geometry):
         ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc="#555555", ec="none", zorder=1))
-    for name, (x0, y0, x1, y1) in ROOMS[result["arena"]].items():  # one fruit per room
-        ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc="none", ec="#7a5cc4", lw=1.0,
-                               ls=(0, (4, 3)), zorder=4))
-        if not compact:
-            ax.text((x0 + x1) / 2, (y0 + y1) / 2, name.replace("_", "\n"), color="#7a5cc4",
-                    fontsize=7, ha="center", va="center", alpha=0.8, zorder=4)
     if not compact:
-        ax.text(sum(ROOMS[result["arena"]]["rear_mid"][0::2]) / 2, task["start"]["pose_arena"][1] - 0.3,
-                CORRIDOR, color="#7a5cc4", fontsize=7, ha="center", alpha=0.8, zorder=4)
+        for name, boxes in ROOMS[arena].items():
+            x0, y0, x1, y1 = boxes[0]
+            ax.text((x0 + x1) / 2, (y0 + y1) / 2, name.replace("_", "\n"), color="#5e35b1",
+                    fontsize=7, ha="center", va="center", alpha=0.9, zorder=4)
+        ax.text(task["start"]["pose_arena"][0], task["start"]["pose_arena"][1] - 0.3, CORRIDOR,
+                color="#e65100", fontsize=8, ha="center", alpha=0.9, zorder=4)
     board = float(task["markers"]["board_size_m"])
     for s in spans:  # where a sign may go (board centres)
         ts = s["allowed"]
@@ -330,20 +340,15 @@ def legend(fig, **kw):
     from matplotlib.patches import Patch
 
     handles = [Patch(fc="#555555", label="wall"),
-               Patch(fc=matplotlib_green(), label="reachable floor (robot centre)"),
+               Patch(fc=ROOM_RGBA, label="room (front / rear): max one fruit"),
+               Patch(fc=CORRIDOR_RGBA, label="corridor incl. side bays: max one fruit"),
+               Line2D([], [], color=REACH_COLOUR, lw=1, label="edge of reachable floor (robot centre)"),
                Line2D([], [], color="#4c9be8", lw=1.5, label="allowed board centres"),
                Line2D([], [], color="#999999", marker="x", lw=0, label="current fixed signs"),
-               Line2D([], [], color="black", marker=">", lw=0, label="start A"),
-               Line2D([], [], color="#7a5cc4", ls="--", lw=1, label="room (max one fruit; rest = corridor)")]
+               Line2D([], [], color="black", marker=">", lw=0, label="start A")]
     handles += [Line2D([], [], color=c, lw=5, label=f"{f} sign, arrow = facing")
                 for f, c in FRUIT_COLOUR.items()]
     fig.legend(handles=handles, fontsize=8, frameon=False, **kw)
-
-
-def matplotlib_green():
-    import matplotlib
-
-    return matplotlib.colormaps["Greens"](1 / 6)
 
 
 def main(argv=None):
