@@ -1,0 +1,450 @@
+"""Score the SIM trials (scripts/run_trials.py) and draw the summary figures.
+
+A case succeeds when the blind search completes, confirms all three signs, each within
+--max-error-m of its true position with the right fruit, and parks in the region that
+holds the target (for a corridor bay: in the corridor, within 1 m of the sign).
+Map poses are put into the arena frame with the SIM spawn pose (RTAB-Map's map
+frame starts at the robot). Infrastructure failures are listed, not scored.
+
+Writes trials.csv, summary.md and figures to <runs>/../report/:
+  markers.png   every sign position, by fruit and by how it was confirmed
+  starts.png    every start pose with its heading, start zones and headings
+  parks.png     every parking pose and its target sign
+  cells.png     cases and successes per region / kind of wall
+  times.png     search time per target region
+  overview.png  one small map per case
+
+  python3 scripts/trial_report.py [--runs DIR]
+"""
+
+import argparse
+import csv
+import json
+import math
+import re
+import statistics
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import random_markers as rm  # noqa: E402
+from arenas import LAB  # noqa: E402
+
+DESIGN = LAB / "docs/figures/random_trials/design"
+RUNS = LAB / "docs/figures/random_trials/runs"
+# categorical slots 1-3 (all-pairs safe for maps), fixed order; status colours with shapes
+FRUIT = {"banana": "#257de0", "apple": "#f47230", "strawberry": "#00b894"}
+GOOD, BAD = "#0aac23", "#dc3c3d"
+INK, INK2, WALL, ROOM, CORR = "#191919", "#666666", "#555555", "#e4e4e4", "#f6f6f6"
+KIND_MARK = {"door": "o", "look": "^", "missed": "x"}
+
+
+def to_arena(xy, spawn):
+    sx, sy, syaw = spawn
+    c, s = math.cos(syaw), math.sin(syaw)
+    return sx + c * xy[0] - s * xy[1], sy + s * xy[0] + c * xy[1]
+
+
+def clopper_pearson(k, n, conf=0.95):
+    """Exact binomial confidence interval for k successes in n."""
+    if n == 0:
+        return 0.0, 1.0
+    a = (1 - conf) / 2
+
+    def cdf(p, k_):
+        return sum(math.comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k_ + 1))
+
+    def solve(f, lo=0.0, hi=1.0):
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if f(mid) else (lo, mid)
+        return (lo + hi) / 2
+
+    low = 0.0 if k == 0 else solve(lambda p: 1 - cdf(p, k - 1) < a)
+    high = 1.0 if k == n else solve(lambda p: cdf(p, k) > a)
+    return low, high
+
+
+def score(case, out, max_error):
+    """One row per case: design, what happened, and whether it counts as a success."""
+    row = {"case": case["case"], "cycle": case["cycle"], "target_region": case["target_region"],
+           "start_zone": case["start"]["zone"], "start_x": case["start"]["x"], "start_y": case["start"]["y"],
+           "start_yaw": case["start"]["yaw"], "signs_in_sight": case["start"]["signs_in_sight"]}
+    for s in case["signs"]:
+        row.update({f"{s['fruit']}_region": s["region"], f"{s['fruit']}_cell": s["cell"],
+                    f"{s['fruit']}_x": s["x"], f"{s['fruit']}_y": s["y"]})
+    oc_path = out / "outcome.json"
+    if not oc_path.exists():
+        row["state"] = "not run"
+        return row
+    oc = json.loads(oc_path.read_text())
+    row["retries"] = len(oc.get("attempts", [])) - 1
+    if oc["kind"] != "result":
+        row.update(state="infra", error=oc.get("error"))
+        return row
+    res = json.loads((out / "result.json").read_text())
+    spawn = res["sim_spawn"]["pose_arena"]
+    log = (out / "blind.log").read_text(errors="replace")
+    ok, notes = res.get("status") == "complete", []
+    if not ok:
+        notes.append(oc.get("error") or ("timed out" if oc.get("timed_out") else "stopped"))
+    for s in case["signs"]:
+        f = s["fruit"]
+        e = res.get("entrances", {}).get(f)
+        if e is None:
+            row[f"{f}_kind"] = "missed"
+            ok = False
+            notes.append(f"{f} not confirmed")
+            continue
+        x, y = to_arena(e["sign_xy"], spawn)
+        err = math.hypot(x - s["x"], y - s["y"])
+        row.update({f"{f}_kind": e.get("kind", "door"), f"{f}_err_m": round(err, 3)})
+        if err > max_error:
+            ok = False
+            notes.append(f"{f} {err:.2f} m off")
+    park = res.get("park")
+    if park:
+        px, py = to_arena(park["measured_pose"], spawn)
+        region = rm.room_of("real", px, py)
+        target = next(s for s in case["signs"] if s["fruit"] == res["target_fruit"])
+        right = region == target["region"]
+        if target["region"] == rm.CORRIDOR:
+            right = right and math.hypot(px - target["x"], py - target["y"]) <= 1.0
+        row.update(park_x=round(px, 3), park_y=round(py, 3), park_region=region, park_method=park["method"],
+                   park_ok=right)
+        if not right:
+            ok = False
+            notes.append(f"parked in {region}")
+    else:
+        ok = False
+    stops = res.get("stops", [])
+    row.update(state="success" if ok else "failure", notes="; ".join(notes),
+               explore_s=res.get("explore_s"), total_s=res.get("total_s"), blind_wall_s=oc.get("blind_wall_s"),
+               stops=len(stops), door_stops=sum(s["tier"] in ("door", "exit") for s in stops),
+               net_stops=sum(s["tier"].startswith("safety-net") for s in stops),
+               revisits=len(re.findall(r"REVISIT \w+: seen", log)))
+    return row
+
+
+# ------------------------------------------------------------------ drawing
+def base(ax, ctx, labels=True):
+    from matplotlib.patches import Rectangle
+
+    geometry, task, (xs, ys, clear, mask), _ = ctx
+    w, h = geometry["arena_size_m"]
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    in_room = np.zeros(X.shape, bool)
+    for boxes in rm.ROOMS["real"].values():
+        for x0, y0, x1, y1 in boxes:
+            in_room |= (X >= x0) & (X <= x1) & (Y >= y0) & (Y <= y1)
+    tint = np.ones(X.shape + (4,))
+    tint[..., 3] = 0
+    free = clear > 0
+    for sel, hexc in ((in_room & free, ROOM), (~in_room & free, CORR)):
+        tint[sel] = [int(hexc[i:i + 2], 16) / 255 for i in (1, 3, 5)] + [1.0]
+    ax.imshow(tint.transpose(1, 0, 2), origin="lower", interpolation="nearest", zorder=0,
+              extent=(xs[0] - rm.GRID_M / 2, xs[-1] + rm.GRID_M / 2, ys[0] - rm.GRID_M / 2, ys[-1] + rm.GRID_M / 2))
+    for x0, y0, x1, y1 in rm.rects(geometry):
+        ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc=WALL, ec="none", zorder=1))
+    if labels:
+        for name, boxes in rm.ROOMS["real"].items():
+            x0, y0, x1, y1 = boxes[0]
+            ax.text((x0 + x1) / 2, (y0 + y1) / 2, name.replace("_", " "), color=INK2, fontsize=7,
+                    ha="center", va="center", zorder=2)
+        ax.text(1.59, 1.25, "corridor", color=INK2, fontsize=7, ha="center", zorder=2)
+    ax.set_xlim(-0.05, w + 0.05)
+    ax.set_ylim(-0.05, h + 0.05)
+    ax.set_aspect("equal")
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for side in ax.spines.values():
+        side.set_visible(False)
+
+
+def fruit_handles():
+    from matplotlib.lines import Line2D
+    hs = [Line2D([], [], color=c, marker="s", lw=0, ms=8, label=f) for f, c in FRUIT.items()]
+    hs += [Line2D([], [], color=INK, marker="o", lw=0, ms=7, mfc="none", label="confirmed from its entrance view"),
+           Line2D([], [], color=INK, marker="^", lw=0, ms=7, mfc="none", label="confirmed head-on (REVISIT)"),
+           Line2D([], [], color=INK, marker="x", lw=0, ms=7, label="not confirmed"),
+           Line2D([], [], color="#aaaaaa", marker="o", lw=0, ms=7, label="not run yet")]
+    return hs
+
+
+def sign_mark(ax, s, row, ms=7, inward=0.06):
+    fx, fy = math.cos(s["yaw"]), math.sin(s["yaw"])
+    x, y = s["x"] + inward * fx, s["y"] + inward * fy
+    kind = row.get(f"{s['fruit']}_kind")
+    if row.get("state") in ("success", "failure") and kind:
+        ax.plot(x, y, KIND_MARK[kind], color=FRUIT[s["fruit"]], ms=ms, mfc="white" if kind != "missed" else None,
+                mew=1.6, zorder=5)
+    else:
+        ax.plot(x, y, "o", color="#aaaaaa", ms=ms * 0.8, zorder=4)
+
+
+def fig_markers(plt, cases, rows, ctx, path):
+    fig, ax = plt.subplots(figsize=(10, 9.2))
+    base(ax, ctx)
+    cell_n, cell_ok, cell_xy = Counter(), Counter(), defaultdict(list)
+    for c in cases:
+        r = rows[c["case"]]
+        for s in c["signs"]:
+            sign_mark(ax, s, r)
+            key = (s["region"], s["cell"])
+            if r["state"] in ("success", "failure"):
+                cell_n[key] += 1
+                cell_ok[key] += r["state"] == "success"
+            cell_xy[key].append((s["x"], s["y"], s["yaw"]))
+    for key, pts in cell_xy.items():  # on the outer wall behind the signs, along it
+        x, y = np.mean([p[:2] for p in pts], axis=0)
+        yaw = pts[0][2]
+        x, y = x - 0.1 * math.cos(yaw), y - 0.1 * math.sin(yaw)
+        vertical = abs(math.cos(yaw)) > 0.5
+        sep = "  " if vertical else "\n"
+        ax.text(x, y, f"{key[1].replace('_', ' ')}{sep}{cell_ok[key]}/{cell_n[key]}", fontsize=6.5, color="white",
+                ha="center", va="center", rotation=90 if vertical else 0, zorder=6)
+    ax.set_title(f"Sign positions in {len(cases)} cases ({3 * len(cases)} signs): "
+                 "colour = fruit, shape = how it was confirmed; wall text = wall kind, successful / run cases",
+                 fontsize=10, color=INK)
+    ax.legend(handles=fruit_handles(), loc="upper center", bbox_to_anchor=(0.5, -0.01), ncol=4, frameon=False,
+              fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def fig_starts(plt, cases, rows, ctx, path):
+    from matplotlib.lines import Line2D
+
+    fig = plt.figure(figsize=(13, 8.5))
+    ax = fig.add_axes([0.02, 0.06, 0.62, 0.88])
+    base(ax, ctx)
+    for c in cases:
+        st, r = c["start"], rows[c["case"]]
+        colour = {"success": GOOD, "failure": BAD}.get(r["state"], "#aaaaaa")
+        ax.annotate("", (st["x"] + 0.16 * math.cos(st["yaw"]), st["y"] + 0.16 * math.sin(st["yaw"])),
+                    (st["x"], st["y"]), arrowprops=dict(arrowstyle="-|>", color=colour, lw=1.2), zorder=5)
+        ax.plot(st["x"], st["y"], "o" if st["signs_in_sight"] == 0 else "s", color=colour, ms=6,
+                mfc=colour if r["state"] != "failure" else "white", zorder=6)
+    ax.set_title(f"{len(cases)} start poses (arrow = heading)", fontsize=11, color=INK)
+    hs = [Line2D([], [], color=GOOD, marker="o", lw=0, label="success"),
+          Line2D([], [], color=BAD, marker="o", mfc="white", lw=0, label="failure"),
+          Line2D([], [], color="#aaaaaa", marker="o", lw=0, label="not run yet"),
+          Line2D([], [], color=INK, marker="o", lw=0, mfc="none", label="hidden: no sign in sight"),
+          Line2D([], [], color=INK, marker="s", lw=0, mfc="none", label="1 sign in sight (no hidden spot exists)")]
+    ax.legend(handles=hs, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=3, frameon=False, fontsize=8)
+
+    polar = fig.add_axes([0.70, 0.52, 0.26, 0.38], projection="polar")
+    sectors = Counter(c["start"]["sector"] for c in cases)
+    theta = np.arange(8) * math.pi / 4
+    polar.bar(theta, [sectors[k] for k in range(8)], width=math.pi / 4 * 0.85, color="#257de0", alpha=0.85)
+    polar.set_xticks(theta)
+    polar.set_xticklabels([f"{k * 45}°" for k in range(8)], fontsize=8, color=INK2)
+    polar.tick_params(axis="y", labelsize=7, colors=INK2)
+    polar.set_title("start heading (arena frame): cases per 45° sector", fontsize=9, color=INK, pad=14)
+
+    bars = fig.add_axes([0.72, 0.10, 0.24, 0.30])
+    zones = Counter(c["start"]["zone"] for c in cases)
+    names = sorted(zones)
+    bars.barh(names, [zones[z] for z in names], color="#257de0", height=0.6)
+    for i, z in enumerate(names):
+        bars.text(zones[z] + 0.3, i, str(zones[z]), va="center", fontsize=8, color=INK)
+    bars.set_title("cases per start zone", fontsize=9, color=INK)
+    bars.tick_params(labelsize=8, colors=INK2)
+    for side in ("top", "right"):
+        bars.spines[side].set_visible(False)
+    bars.set_xlim(0, max(zones.values()) * 1.25)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def fig_parks(plt, cases, rows, ctx, path):
+    from matplotlib.lines import Line2D
+
+    fig, ax = plt.subplots(figsize=(10, 9.2))
+    base(ax, ctx)
+    for c in cases:
+        r = rows[c["case"]]
+        if "park_x" not in r:
+            continue
+        t = next(s for s in c["signs"] if s["fruit"] == "banana")
+        colour = GOOD if r["park_ok"] else BAD
+        ax.plot([r["park_x"], t["x"]], [r["park_y"], t["y"]], color="#999999", lw=0.6, zorder=3)
+        ax.plot(t["x"], t["y"], "s", color=FRUIT["banana"], ms=5, zorder=4)
+        ax.plot(r["park_x"], r["park_y"], "o" if r["park_ok"] else "x", color=colour, ms=7,
+                mfc=colour if r["park_ok"] else None, mew=1.6, zorder=5)
+    hs = [Line2D([], [], color=GOOD, marker="o", lw=0, label="parked in the target's region"),
+          Line2D([], [], color=BAD, marker="x", lw=0, label="parked elsewhere"),
+          Line2D([], [], color=FRUIT["banana"], marker="s", lw=0, label="target sign (banana)"),
+          Line2D([], [], color="#999999", lw=0.8, label="parking pose to its target")]
+    ax.legend(handles=hs, loc="upper center", bbox_to_anchor=(0.5, -0.01), ncol=4, frameon=False, fontsize=8)
+    n = sum("park_x" in rows[c["case"]] for c in cases)
+    ax.set_title(f"Parking poses ({n} cases that reached parking)", fontsize=11, color=INK)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def fig_cells(plt, cases, rows, path):
+    n, ok = Counter(), Counter()
+    tn, tok = Counter(), Counter()
+    for c in cases:
+        r = rows[c["case"]]
+        if r["state"] not in ("success", "failure"):
+            continue
+        for s in c["signs"]:
+            key = f"{s['region']} / {s['cell']}"
+            n[key] += 1
+            ok[key] += r["state"] == "success"
+            if s["fruit"] == "banana":
+                tn[key] += 1
+                tok[key] += r["state"] == "success"
+    keys = sorted({f"{s['region']} / {s['cell']}" for c in cases for s in c["signs"]})
+    fig, ax = plt.subplots(figsize=(9, 0.38 * len(keys) + 1.4))
+    y = np.arange(len(keys))
+    ax.barh(y, [n[k] for k in keys], color="#cce3fd", height=0.62, label="cases with a sign here")
+    ax.barh(y, [ok[k] for k in keys], color="#257de0", height=0.62, label="of which successful")
+    for i, k in enumerate(keys):
+        ax.text(n[k] + 0.3, i, f"{ok[k]}/{n[k]}   (as target: {tok[k]}/{tn[k]})", va="center", fontsize=8, color=INK)
+    ax.set_yticks(y)
+    ax.set_yticklabels(keys, fontsize=8, color=INK)
+    ax.invert_yaxis()
+    ax.set_xlim(0, max(list(n.values()) + [1]) * 1.45)
+    ax.set_xlabel("cases", color=INK2)
+    ax.tick_params(axis="x", colors=INK2)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.legend(loc="lower right", frameon=False, fontsize=8)
+    ax.set_title("Cases and successes per region / kind of wall", fontsize=11, color=INK)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def fig_times(plt, cases, rows, path):
+    regions = sorted({c["target_region"] for c in cases})
+    fig, ax = plt.subplots(figsize=(9, 4.6))
+    rng = np.random.default_rng(0)
+    for i, reg in enumerate(regions):
+        pts = [(rows[c["case"]].get("total_s") or rows[c["case"]].get("blind_wall_s"), rows[c["case"]]["state"])
+               for c in cases if c["target_region"] == reg and rows[c["case"]]["state"] in ("success", "failure")]
+        for t, state in pts:
+            if t is None:
+                continue
+            ax.plot(i + rng.uniform(-0.15, 0.15), t, "o" if state == "success" else "x",
+                    color=GOOD if state == "success" else BAD, ms=7, mfc="white" if state == "success" else None,
+                    mew=1.5)
+        good = [t for t, s in pts if s == "success" and t is not None]
+        if good:
+            med = statistics.median(good)
+            ax.plot([i - 0.3, i + 0.3], [med, med], color=INK, lw=2)
+            ax.text(i + 0.33, med, f"{med:.0f} s", va="center", fontsize=8, color=INK)
+    ax.set_xticks(range(len(regions)))
+    ax.set_xticklabels([r.replace("_", " ") for r in regions], fontsize=9, color=INK)
+    ax.set_ylabel("search + parking time (s, SIM)", color=INK2)
+    ax.grid(axis="y", lw=0.4, color="#dddddd")
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.set_title("Time per case by the target's region (bar = median of successes; x = failure)",
+                 fontsize=11, color=INK)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def fig_overview(plt, cases, rows, ctx, path):
+    cols = 10
+    nrows = math.ceil(len(cases) / cols)
+    fig, axes = plt.subplots(nrows, cols, figsize=(2.1 * cols, 2.2 * nrows + 0.6), squeeze=False)
+    for ax in axes.flat[len(cases):]:
+        ax.axis("off")
+    for ax, c in zip(axes.flat, cases):
+        r = rows[c["case"]]
+        base(ax, ctx, labels=False)
+        for s in c["signs"]:
+            sign_mark(ax, s, r, ms=5)
+        st = c["start"]
+        ax.annotate("", (st["x"] + 0.3 * math.cos(st["yaw"]), st["y"] + 0.3 * math.sin(st["yaw"])),
+                    (st["x"], st["y"]), arrowprops=dict(arrowstyle="-|>", color=INK, lw=1.0), zorder=6)
+        if "park_x" in r:
+            ax.plot(r["park_x"], r["park_y"], "*", color=GOOD if r["park_ok"] else BAD, ms=9, zorder=7)
+        mark = {"success": "✓", "failure": "✗", "infra": "infra", "not run": "–"}[r["state"]]
+        ax.set_title(f"case {c['case']} {mark}", fontsize=8,
+                     color={"success": GOOD, "failure": BAD}.get(r["state"], INK2))
+    fig.suptitle("All cases: signs (colour = fruit, shape = how confirmed), start (arrow), parking (star)",
+                 fontsize=11, color=INK)
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    fig.savefig(path, dpi=110)
+    plt.close(fig)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--design", type=Path, default=DESIGN)
+    parser.add_argument("--runs", type=Path, default=RUNS)
+    parser.add_argument("--out", type=Path, default=None, help="default: <runs>/../report (pilot: <runs>_report)")
+    parser.add_argument("--max-error-m", type=float, default=0.3)
+    args = parser.parse_args(argv)
+    out = args.out or (args.runs.parent / ("report" if args.runs.name == "runs" else f"{args.runs.name}_report"))
+    out.mkdir(parents=True, exist_ok=True)
+
+    design = json.loads((args.design / "design.json").read_text())
+    done = {int(p.name[5:]) for p in args.runs.glob("case_*") if (p / "outcome.json").exists()}
+    cases = [c for c in design["cases"] if args.runs.name == "runs" or c["case"] in done]
+    rows = {c["case"]: score(c, args.runs / f"case_{c['case']:02d}", args.max_error_m) for c in cases}
+
+    fields = []
+    for r in rows.values():
+        fields += [k for k in r if k not in fields]
+    with open(out / "trials.csv", "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=fields)
+        w.writeheader()
+        w.writerows(rows.values())
+
+    scored = [r for r in rows.values() if r["state"] in ("success", "failure")]
+    k, n = sum(r["state"] == "success" for r in scored), len(scored)
+    lo, hi = clopper_pearson(k, n)
+    times = [r["total_s"] for r in scored if r["state"] == "success" and r.get("total_s")]
+    kinds = Counter(r.get(f"{f}_kind") for r in scored for f in FRUIT)
+    lines = [f"# Blind search, randomised SIM trials ({len(cases)} cases in the design)", "",
+             f"- scored cases: {n}; successful: {k}" + (f" ({100 * k / n:.1f} %, 95 % CI {100 * lo:.1f}-{100 * hi:.1f} %)" if n else ""),
+             f"- not run: {sum(r['state'] == 'not run' for r in rows.values())}; infrastructure failures after retries: "
+             f"{sum(r['state'] == 'infra' for r in rows.values())}; cases that needed a retry: "
+             f"{sum((r.get('retries') or 0) > 0 for r in rows.values())}",
+             f"- hidden starts (no sign in sight): {sum(r['signs_in_sight'] == 0 for r in scored)}; one sign in sight: "
+             f"{sum(r['signs_in_sight'] == 1 for r in scored)}"]
+    if times:
+        q = np.percentile(times, [25, 50, 75])
+        lines.append(f"- time of successful cases (search + parking, SIM): median {q[1]:.0f} s, "
+                     f"IQR {q[0]:.0f}-{q[2]:.0f} s, max {max(times):.0f} s")
+    lines += [f"- signs confirmed at a door: {kinds['door']}, head-on (REVISIT): {kinds['look']}, missed: {kinds['missed']}",
+              f"- cases that used the safety net: {sum((r.get('net_stops') or 0) > 0 for r in scored)}; "
+              f"with a REVISIT: {sum((r.get('revisits') or 0) > 0 for r in scored)}",
+              f"- sign position error (confirmed signs): max "
+              f"{max([r[f'{f}_err_m'] for r in scored for f in FRUIT if f'{f}_err_m' in r] or [0]):.2f} m"]
+    fails = [r for r in rows.values() if r["state"] in ("failure", "infra")]
+    if fails:
+        lines += ["", "## Failures", ""] + [f"- case {r['case']} ({r['state']}): {r.get('notes') or r.get('error')}"
+                                           for r in fails]
+    (out / "summary.md").write_text("\n".join(lines) + "\n")
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    geometry, task, radius = rm.load("real")
+    ctx = (geometry, task, rm.reachable_floor(geometry, [float(v) for v in task["start"]["pose_arena"]], radius), [])
+    fig_markers(plt, cases, rows, ctx, out / "markers.png")
+    fig_starts(plt, cases, rows, ctx, out / "starts.png")
+    fig_parks(plt, cases, rows, ctx, out / "parks.png")
+    fig_cells(plt, cases, rows, out / "cells.png")
+    fig_times(plt, cases, rows, out / "times.png")
+    fig_overview(plt, cases, rows, ctx, out / "overview.png")
+    print("\n".join(lines))
+    print(f"report in {out}")
+
+
+if __name__ == "__main__":
+    main()
