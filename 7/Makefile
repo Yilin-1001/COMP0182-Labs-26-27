@@ -1,4 +1,6 @@
--include .env
+# settings file: .env (REAL, unchanged); SIM terminals set ENV_FILE=.env.sim
+ENV_FILE ?= .env
+-include $(ENV_FILE)
 
 # record caller origins before assigning defaults
 $(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL CAMERA_TOPIC START SEED BLIND_CONFIG NAV_TUNING CAMERA_FPS MARKERS MARKER_SEED,\
@@ -53,7 +55,7 @@ COLOUR_CYAN   := \033[36m
 DISPLAY_GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),help)
 source_of = $(strip $(or \
   $(if $(filter command line,$(origin $(1))),command line),\
-  $(if $(filter file,$(ENV_ORIGIN_$(1))),.env),\
+  $(if $(filter file,$(ENV_ORIGIN_$(1))),$(ENV_FILE)),\
   $(if $(findstring environment,$(ENV_ORIGIN_$(1))),shell),\
   $(if $(filter $(1),$(DEFAULT_VARS)),Makefile default,unset)))
 

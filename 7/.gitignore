@@ -1,4 +1,5 @@
 /.env
+/.env.sim
 /docs/
 /ros2_ws/
 /logs/
