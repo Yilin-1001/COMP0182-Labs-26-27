@@ -876,12 +876,19 @@ class BlindSearch(Node):
 
     def confirm_from_look(self, mid, pose):
         """Last resort for a sign with no entrance view (not on the wall facing a room's door):
-        read 3 fresh frames from the head-on look pose and store that pose as its entrance."""
+        read 3 fresh frames from the head-on look pose and store that pose as its entrance.
+
+        The robot normally still stands there (Nav2 stops within 0.08 m and 0.15 rad), so it
+        reads at once: re-sending the goal there means a Spin for the small heading error,
+        which a cramped spot by a wall rejects. It drives back only if it has moved away."""
         label = self.key[mid]
-        if self.move_to_view(pose, f"{label} look") != "succeeded" or (measured := self.arrived(*pose)) is None:
-            self.get_logger().warning(f"REVISIT {label}: could not get back to the look pose")
-            return False
+        x, y, _ = self.robot_pose()
+        if math.hypot(pose[0] - x, pose[1] - y) > self.cfg["mission"]["position_tolerance_m"]:
+            if self.move_to_view(pose, f"{label} look") != "succeeded":
+                self.get_logger().warning(f"REVISIT {label}: could not get back to the look pose")
+                return False
         self.stop_robot()
+        measured = self.robot_pose()
         stamps = self.confirm_reading(mid)
         if stamps is None:
             self.get_logger().warning(f"REVISIT {label}: no 3 fresh frames at the look pose")
@@ -903,12 +910,13 @@ class BlindSearch(Node):
                  f"{measured[2]:.2f}), no door view; frames {stamps}")
         return True
 
-    def sign_look_pose(self, mid, distances=(0.9, 0.7, 1.1, 1.4), max_off_deg=50.0):
+    def sign_look_pose(self, mid, distances=(0.9, 0.7, 0.5, 1.1, 0.4, 1.4), max_off_deg=50.0):
         """A reachable pose facing a sign from in front of it, with a clear line of sight.
 
         Tries distances along the sign's facing first, then up to max_off_deg either side;
         the pose must be passable in the global costmap (the A* accepts it), 4-connected to
-        the robot, and see the sign over the LiDAR map. None if there is none.
+        the robot, and see the sign over mapped free floor (an unmapped cell may be a wall the
+        LiDAR has not seen). 0.4-0.5 m suit narrow rooms. None if there is none.
         """
         grid, costmap, _ = self.snapshot()
         if grid is None or costmap is None:
@@ -928,7 +936,7 @@ class BlindSearch(Node):
                 ix, iy = costmap.to_cell(px, py)
                 if not (costmap.inside(ix, iy) and reach[int(iy), int(ix)]):
                     continue
-                if not line_of_sight(grid, (px, py), (float(xy[0]), float(xy[1]))):
+                if not line_of_sight(grid, (px, py), (float(xy[0]), float(xy[1])), unknown_blocks=True):
                     continue
                 return px, py, math.atan2(xy[1] - py, xy[0] - px)
         return None

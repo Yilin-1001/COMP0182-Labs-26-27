@@ -171,8 +171,11 @@ def incidence_cos(grid: Grid, bx, by, angles):
     return -(nx * np.cos(angles) + ny * np.sin(angles)) / norm
 
 
-def line_of_sight(grid: Grid, a, b, stop_short: float = 0.12) -> bool:
-    """True when no occupied cell lies on the segment a -> b (ignoring its last stop_short m)."""
+def line_of_sight(grid: Grid, a, b, stop_short: float = 0.12, unknown_blocks: bool = False) -> bool:
+    """True when no occupied cell lies on the segment a -> b (ignoring its last stop_short m).
+
+    unknown_blocks: unmapped cells block the view too (a wall the LiDAR has not seen yet,
+    e.g. one hidden behind another, is unknown space, not open floor)."""
     ax, ay = a
     bx, by = b
     length = math.hypot(bx - ax, by - ay) - stop_short
@@ -181,6 +184,8 @@ def line_of_sight(grid: Grid, a, b, stop_short: float = 0.12) -> bool:
     n = max(2, int(length / (grid.resolution * 0.5)))
     t = np.linspace(0.0, length, n) / (length + stop_short)
     vals = grid.values(ax + (bx - ax) * t, ay + (by - ay) * t)
+    if unknown_blocks and bool(np.any(vals < 0)):
+        return False
     return not bool(np.any(vals >= grid.occupied_threshold))
 
 
