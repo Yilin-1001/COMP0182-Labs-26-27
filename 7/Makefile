@@ -29,7 +29,7 @@ export CAMERA_TOPIC ?=
 export START ?= A
 ## Seed for START=random or hidden (empty: a new one each launch)
 export SEED ?=
-## SIM fruit signs: fixed (the arena's task file) or random (outer walls, one per room)
+## SIM fruit signs: fixed (the arena's task file), random (outer walls, one per room) or a task .yaml file
 export MARKERS ?= fixed
 ## Seed for MARKERS=random (empty: a new one each launch); the map goes to docs/figures/random_markers
 export MARKER_SEED ?=
@@ -114,15 +114,18 @@ build: mast-head ## Build the Humble planner, mission and RViz display
 	    --packages-up-to planner mission encoded_stream_rviz
 
 ##@ Simulation and navigation
-sim: ## Start Gazebo in simulation time (START=random or hidden; ARENA=real for the real-size arena; MARKERS=random [MARKER_SEED=n]; CAMERA_FPS, default 8)
-	@case "$${MARKERS:-fixed}" in fixed|random) ;; *) echo "MARKERS must be fixed or random" >&2; exit 2;; esac; \
+sim: ## Start Gazebo in simulation time (START=random or hidden; ARENA=real for the real-size arena; MARKERS=random [MARKER_SEED=n] or MARKERS=<task>.yaml; CAMERA_FPS, default 8)
+	@case "$${MARKERS:-fixed}" in fixed|random) ;; \
+	  *.yaml) [[ -f "$$MARKERS" ]] || { echo "MARKERS file $$MARKERS not found" >&2; exit 2; };; \
+	  *) echo "MARKERS must be fixed, random or a task .yaml file" >&2; exit 2;; esac; \
 	if [[ "$$MARKERS" == random ]]; then \
 	  python3 scripts/random_markers.py --arena "$$ARENA" $${MARKER_SEED:+--seed "$$MARKER_SEED"} \
 	    --task-out "$(CURDIR)/.sim_markers.yaml" || exit 1; \
 	fi; \
 	$(ROS_BASE) exec ros2 launch ./launch/sim.launch.py "robot_name:=$$ROBOT_NAME" "gui:=$$GUI" \
 		"arena:=$$ARENA" "start:=$${START:-A}" $${SEED:+"spawn_seed:=$$SEED"} "camera_fps:=$${CAMERA_FPS:-8}" \
-		$$([[ "$$MARKERS" == random ]] && echo "task_config:=$(CURDIR)/.sim_markers.yaml")
+		$$(case "$$MARKERS" in random) echo "task_config:=$(CURDIR)/.sim_markers.yaml";; \
+		  *.yaml) echo "task_config:=$$(realpath "$$MARKERS")";; esac)
 
 localise: ## Start the supplied map and AMCL
 	@$(ROS_BASE) exec ros2 launch ./launch/amcl.launch.py "robot_name:=$$ROBOT_NAME" "map_file:=$$MAP" "use_sim_time:=$$USE_SIM_TIME" "seed_start:=$$USE_SIM_TIME" "arena:=$$ARENA"
