@@ -23,9 +23,14 @@ takes at most one. A sign is in the room that holds the floor just in front of i
 
   python3 scripts/random_markers.py --arena real --seed 3
   python3 scripts/random_markers.py --arena real --seed 1 --count 6   # one sheet, seeds 1..6
+  python3 scripts/random_markers.py --arena real --seed 3 --task-out .sim_markers.yaml
+
+--task-out writes the arena's SIM task file with these placements, for
+sim.launch.py task_config:= (make sim MARKERS=random does this).
 """
 
 import argparse
+import copy
 import json
 import math
 import random
@@ -232,7 +237,7 @@ def draw_placements(arena, spans, task, rng, min_sep, distinct_faces, tries=2000
         out[station] = {
             "id": marker_id,
             "fruit": task["marker_id_to_fruit"][marker_id],
-            "position_arena_m": [round(x, 3), round(y, 3), z],
+            "position_arena_m": [round(float(x), 3), round(float(y), 3), z],
             "facing_yaw_arena_rad": round(math.atan2(face["normal"][1], face["normal"][0]), 6),
             "wall": "+".join(face["walls"]),
             "room": room,
@@ -252,6 +257,26 @@ def generate(arena, seed, min_sep=0.5, distinct_faces=False, all_walls=False):
     placements = draw_placements(arena, spans, task, random.Random(seed), min_sep, distinct_faces)
     return {"arena": arena, "seed": seed, "robot_radius_m": radius, "min_separation_m": min_sep,
             "walls": "all" if all_walls else "outer", "placements": placements}, (geometry, task, grid, spans)
+
+
+def task_with(task, result):
+    """The arena's task file with the random placements (and no fixed stations)."""
+    out = copy.deepcopy(task)
+    out["markers"]["placements"] = {
+        station: {"id": p["id"], "position_arena_m": p["position_arena_m"],
+                  "facing_yaw_arena_rad": p["facing_yaw_arena_rad"]}
+        for station, p in result["placements"].items()}
+    out.pop("stations", None)    # reference poses of the fixed signs: wrong for these
+    out.pop("visit_order", None)
+    return out
+
+
+def write_task(path, task, result):
+    header = (f"# random fruit signs: scripts/random_markers.py --arena {result['arena']} "
+              f"--seed {result['seed']} ({result['walls']} walls)\n")
+    rooms = "".join(f"#   {s}: {p['fruit']} in {p['room']} on {p['wall']}\n"
+                    for s, p in result["placements"].items())
+    Path(path).write_text(header + rooms + yaml.safe_dump(task_with(task, result), sort_keys=False))
 
 
 def plot(ax, result, ctx, show_fixed=True, compact=False):
@@ -366,8 +391,12 @@ def main(argv=None):
     parser.add_argument("--distinct-faces", action="store_true", help="one sign per wall face")
     parser.add_argument("--all-walls", action="store_true",
                         help="also allow divider and protrusion faces (default: outer walls only)")
+    parser.add_argument("--task-out", type=Path, default=None,
+                        help="also write the SIM task file with these placements (one layout only)")
     parser.add_argument("--out", type=Path, default=OUT_DIR, help="output folder")
     args = parser.parse_args(argv)
+    if args.task_out and args.count != 1:
+        parser.error("--task-out needs --count 1")
 
     import matplotlib
     matplotlib.use("Agg")
@@ -390,6 +419,9 @@ def main(argv=None):
         fig.savefig(stem.with_suffix(".png"), dpi=130)
         plt.close(fig)
         print(f"seed {seed}: {stem}.png")
+        if args.task_out:
+            write_task(args.task_out, ctx[1], result)
+            print(f"task file: {args.task_out}")
         for station, p in result["placements"].items():
             x, y, _ = p["position_arena_m"]
             print(f"  {station} {p['fruit']:<10} id {p['id']:>2}  x={x:.2f} y={y:.2f} "

@@ -1,10 +1,11 @@
 """Random sign placements: on a wall face, facing open floor, apart, and a valid task. No ROS."""
 
-import copy
 import math
 from pathlib import Path
 import sys
 import unittest
+
+import yaml
 
 LAB = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(LAB / "scripts"))
@@ -37,11 +38,9 @@ class RandomMarkersTest(unittest.TestCase):
         for a in range(len(pos)):
             for b in range(a + 1, len(pos)):
                 self.assertGreaterEqual(math.dist(pos[a], pos[b]), result["min_separation_m"])
-        trial = copy.deepcopy(task)
-        trial["markers"]["placements"] = {
-            s: {"id": p["id"], "position_arena_m": p["position_arena_m"],
-                "facing_yaw_arena_rad": p["facing_yaw_arena_rad"]} for s, p in places.items()}
-        validate_task(trial)
+        trial = rm.task_with(task, result)  # what make sim MARKERS=random loads
+        validate_task(yaml.safe_load(yaml.safe_dump(trial)))
+        self.assertNotIn("stations", trial)
         return result
 
     def test_real_arena(self):

@@ -1,7 +1,7 @@
 -include .env
 
 # record caller origins before assigning defaults
-$(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL CAMERA_TOPIC START SEED BLIND_CONFIG NAV_TUNING CAMERA_FPS,\
+$(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL CAMERA_TOPIC START SEED BLIND_CONFIG NAV_TUNING CAMERA_FPS MARKERS MARKER_SEED,\
   $(eval ENV_ORIGIN_$(name) := $(origin $(name))))
 
 ##@ Variables
@@ -27,6 +27,10 @@ export CAMERA_TOPIC ?=
 export START ?= A
 ## Seed for START=random or hidden (empty: a new one each launch)
 export SEED ?=
+## SIM fruit signs: fixed (the arena's task file) or random (outer walls, one per room)
+export MARKERS ?= fixed
+## Seed for MARKERS=random (empty: a new one each launch); the map goes to docs/figures/random_markers
+export MARKER_SEED ?=
 ## SIM camera frame rate (the course default is 15; 8 is about what the real robot delivers)
 export CAMERA_FPS ?= 8
 ## Blind-search settings file (empty: blind/config.yaml, or blind/config_real.yaml for ARENA=real)
@@ -39,8 +43,8 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 # configuration: .env, shell, defaults
-DEFAULT_VARS := USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL START CAMERA_FPS
-CONFIG_VARS := ROBOT_NAME ROS_DOMAIN_ID $(DEFAULT_VARS) CAMERA_TOPIC SEED BLIND_CONFIG NAV_TUNING
+DEFAULT_VARS := USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL START CAMERA_FPS MARKERS
+CONFIG_VARS := ROBOT_NAME ROS_DOMAIN_ID $(DEFAULT_VARS) CAMERA_TOPIC SEED BLIND_CONFIG NAV_TUNING MARKER_SEED
 
 # mast-head
 COLOUR_RESET  := \033[0m
@@ -108,9 +112,15 @@ build: mast-head ## Build the Humble planner, mission and RViz display
 	    --packages-up-to planner mission encoded_stream_rviz
 
 ##@ Simulation and navigation
-sim: ## Start Gazebo in simulation time (START=random or hidden; ARENA=real for the real-size arena; CAMERA_FPS, default 8)
-	@$(ROS_BASE) exec ros2 launch ./launch/sim.launch.py "robot_name:=$$ROBOT_NAME" "gui:=$$GUI" \
-		"arena:=$$ARENA" "start:=$${START:-A}" $${SEED:+"spawn_seed:=$$SEED"} "camera_fps:=$${CAMERA_FPS:-8}"
+sim: ## Start Gazebo in simulation time (START=random or hidden; ARENA=real for the real-size arena; MARKERS=random [MARKER_SEED=n]; CAMERA_FPS, default 8)
+	@case "$${MARKERS:-fixed}" in fixed|random) ;; *) echo "MARKERS must be fixed or random" >&2; exit 2;; esac; \
+	if [[ "$$MARKERS" == random ]]; then \
+	  python3 scripts/random_markers.py --arena "$$ARENA" $${MARKER_SEED:+--seed "$$MARKER_SEED"} \
+	    --task-out "$(CURDIR)/.sim_markers.yaml" || exit 1; \
+	fi; \
+	$(ROS_BASE) exec ros2 launch ./launch/sim.launch.py "robot_name:=$$ROBOT_NAME" "gui:=$$GUI" \
+		"arena:=$$ARENA" "start:=$${START:-A}" $${SEED:+"spawn_seed:=$$SEED"} "camera_fps:=$${CAMERA_FPS:-8}" \
+		$$([[ "$$MARKERS" == random ]] && echo "task_config:=$(CURDIR)/.sim_markers.yaml")
 
 localise: ## Start the supplied map and AMCL
 	@$(ROS_BASE) exec ros2 launch ./launch/amcl.launch.py "robot_name:=$$ROBOT_NAME" "map_file:=$$MAP" "use_sim_time:=$$USE_SIM_TIME" "seed_start:=$$USE_SIM_TIME" "arena:=$$ARENA"

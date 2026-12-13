@@ -8,3 +8,4 @@ __pycache__/
 /blind/results/*.json
 /blind/results/*.npz
 /.sim_spawn.json
+/.sim_markers.yaml
