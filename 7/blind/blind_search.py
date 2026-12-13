@@ -143,6 +143,7 @@ class BlindSearch(Node):
         self.room_boxes: dict = {}             # marker id -> RoomBox: floor of a confirmed room
         self.deferred: dict[int, tuple] = {}   # marker id -> (observation count, stops reached) when deferred
         self.stops_reached = 0                 # exploration stops arrived at (a deferred sign waits for the next)
+        self.revisited: set[int] = set()       # signs REVISIT has gone back for
         self.scan = None
         self.debug_poses: dict[str, tuple] = {}
         self.result: dict = {"stops": [], "entrances": {}}
@@ -778,6 +779,13 @@ class BlindSearch(Node):
             if room is not None:
                 goal, gain, tier = (room.x, room.y, room.yaw), room.gain, kind
             else:
+                # no door left to look through: first go back for signs already seen but not
+                # confirmed (once each), then search for the rest with the safety net
+                if any(self.observation_count(i) and not self.confirmed(i) and i not in self.revisited
+                       for i in self.key):
+                    self.log("EXPLORE: no door left; revisiting seen signs before the safety net")
+                    self.revisit_seen_signs(deadline)
+                    continue
                 nxt = coverage.next_view(grid, costmap, (x, y), blacklist, mode="all", signs=signs,
                                          room_boxes=list(self.room_boxes.values()))
                 if nxt is None:
@@ -825,6 +833,10 @@ class BlindSearch(Node):
             self.stops_reached += 1
             if room is not None:
                 (exited if kind == "exit" else inspected).append(room.centroid)
+            else:
+                # a safety-net stop is used once: if the camera is too close to the wall to mark
+                # it as seen, its gain never drops and the same stop would be chosen forever
+                blacklist.append(goal[:2])
             self.dwell()
 
     def revisit_seen_signs(self, deadline):
@@ -842,6 +854,7 @@ class BlindSearch(Node):
             if self.confirmed(mid) or self.observation_count(mid) == 0 or time.monotonic() > deadline:
                 continue
             label = self.key[mid]
+            self.revisited.add(mid)
             self.log(f"REVISIT {label}: seen {self.observation_count(mid)} times but not confirmed; going back")
             for look in (False, True):
                 if look:
@@ -858,6 +871,37 @@ class BlindSearch(Node):
                 self.confirm_attempts[mid] = min(self.confirm_attempts.get(mid, 0), limit - 1)
                 if self.confirm_entrance(mid):
                     break
+                if look and self.confirm_from_look(mid, pose):
+                    break
+
+    def confirm_from_look(self, mid, pose):
+        """Last resort for a sign with no entrance view (not on the wall facing a room's door):
+        read 3 fresh frames from the head-on look pose and store that pose as its entrance."""
+        label = self.key[mid]
+        if self.move_to_view(pose, f"{label} look") != "succeeded" or (measured := self.arrived(*pose)) is None:
+            self.get_logger().warning(f"REVISIT {label}: could not get back to the look pose")
+            return False
+        self.stop_robot()
+        stamps = self.confirm_reading(mid)
+        if stamps is None:
+            self.get_logger().warning(f"REVISIT {label}: no 3 fresh frames at the look pose")
+            return False
+        grid, _, _ = self.snapshot()
+        try:
+            xy, facing, source, _ = self.marker_geometry(mid, grid)
+        except MissionError:
+            return False
+        self.entrances[mid] = {
+            "id": mid, "label": label, "image_stamps_ns": stamps, "kind": "look",
+            "view_pose": [round(v, 3) for v in pose],
+            "measured_pose": [round(v, 3) for v in measured],
+            "refined_view_pose": None,
+            "sign_xy": [round(float(v), 3) for v in xy],
+            "door_from_sign_m": None, "facing_source": source}
+        self.sign_axes[mid] = (np.array(xy, dtype=float), np.array(facing, dtype=float))
+        self.log(f"ENTRANCE {label} confirmed from the look pose ({measured[0]:.2f}, {measured[1]:.2f}, "
+                 f"{measured[2]:.2f}), no door view; frames {stamps}")
+        return True
 
     def sign_look_pose(self, mid, distances=(0.9, 0.7, 1.1, 1.4), max_off_deg=50.0):
         """A reachable pose facing a sign from in front of it, with a clear line of sight.
