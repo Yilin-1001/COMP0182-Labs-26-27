@@ -40,6 +40,9 @@ import numpy as np
 from grid import Grid, cast_rays, incidence_cos, reachable_mask
 
 
+CAMERA_AHEAD_M = 0.075  # camera in front of base_link: mark() casts from the camera
+
+
 @dataclass
 class CoverageSettings:
     hfov_rad: float = math.pi / 3
@@ -272,6 +275,9 @@ class CameraCoverage:
             if mode == "rooms" and inside:
                 continue
             wall, kind, dist, ix, iy = self._visible_wall_rays(grid, x, y, angles)
+            # rays start at the base, but mark() counts from the camera ahead of it: a wall
+            # nearer than this is never marked seen, so it must not earn gain either
+            wall &= dist >= s.min_range + CAMERA_AHEAD_M
             useful = np.zeros(n)
             hit = np.zeros(n, dtype=bool)
             hit[wall] = unseen[iy[wall], ix[wall]]
