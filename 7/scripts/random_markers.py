@@ -15,11 +15,13 @@ the arena's wall boxes:
      more clearance than the robot needs (room for Nav2 to stop there), and the
      strip between that point and the whole board is free of walls (line of sight)
 
-The boards are drawn uniformly over the allowed face length, at least
---min-separation apart, BOARD_OFFSET_M off the wall (as in the fixed task file),
-and at most one per room (ROOMS: the three front and three rear rooms). Everything
-else is the corridor: the open floor around start A, side bays included, which also
-takes at most one. A sign is in the room that holds the floor just in front of it.
+Each sign gets its own room, drawn uniformly from the rooms with any allowed wall
+(ROOMS: the three front and three rear rooms; everything else is the corridor, the
+open floor around start A with the side bays, which counts as one more room), so the
+narrow middle rooms come up as often as the wide ones. Within its room the board is
+drawn uniformly over the allowed face length; boards are at least --min-separation
+apart, BOARD_OFFSET_M off the wall (as in the fixed task file). A sign is in the
+room that holds the floor just in front of it.
 
   python3 scripts/random_markers.py --arena real --seed 3
   python3 scripts/random_markers.py --arena real --seed 1 --count 6   # one sheet, seeds 1..6
@@ -208,19 +210,20 @@ def allowed_spans(geometry, faces, grid, board, view_clear):
 
 
 def draw_placements(arena, spans, task, rng, min_sep, distinct_faces, tries=20000):
-    """One board per marker ID, uniform over the allowed face length, min_sep apart,
-    one per room."""
-    pool = [(k, t, room_of(arena, *face_point(s, t, 0.05)))
-            for k, s in enumerate(spans) for t in s["allowed"]]
-    if not pool:
-        raise ValueError("No wall face is reachable")
+    """One board per marker ID, each in a different room drawn uniformly from the rooms
+    with an allowed wall, then uniform over that room's allowed face length; min_sep apart."""
+    by_room = {}
+    for k, s in enumerate(spans):
+        for t in s["allowed"]:
+            by_room.setdefault(room_of(arena, *face_point(s, t, 0.05)), []).append((k, t))
     placements = task["markers"]["placements"]
     stations = list(placements)
+    rooms = sorted(by_room)
+    if len(rooms) < len(stations):
+        raise ValueError(f"Only {len(rooms)} rooms have a usable wall for {len(stations)} signs")
     z = float(next(iter(placements.values()))["position_arena_m"][2])
     for _ in range(tries):
-        drawn = [rng.choice(pool) for _ in stations]
-        if len({room for _, _, room in drawn}) < len(drawn):
-            continue
+        drawn = [(*rng.choice(by_room[room]), room) for room in rng.sample(rooms, len(stations))]
         picks = [(k, t) for k, t, _ in drawn]
         pos = [face_point(spans[k], t, BOARD_OFFSET_M) for k, t in picks]
         if distinct_faces and len({k for k, _ in picks}) < len(picks):

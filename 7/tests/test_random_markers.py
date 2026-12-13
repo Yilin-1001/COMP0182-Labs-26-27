@@ -1,6 +1,8 @@
 """Random sign placements: on a wall face, facing open floor, apart, and a valid task. No ROS."""
 
+import collections
 import math
+import random
 from pathlib import Path
 import sys
 import unittest
@@ -58,6 +60,18 @@ class RandomMarkersTest(unittest.TestCase):
             rooms = [rm.room_of(arena, *spec["position_arena_m"][:2])
                      for spec in task["markers"]["placements"].values()]
             self.assertEqual(rooms, ["rear_left", "rear_mid", "rear_right"], arena)
+
+    def test_narrow_rooms_are_drawn_as_often(self):
+        # rooms are drawn first, so the 0.5 m middle rooms are not starved by their short walls
+        _, (_, task, _, spans) = rm.generate("real", 0)
+        counts = collections.Counter()
+        for seed in range(400):
+            placed = rm.draw_placements("real", spans, task, random.Random(seed), 0.5, False)
+            counts.update(p["room"] for p in placed.values())
+        share = {room: n / sum(counts.values()) for room, n in counts.items()}
+        self.assertEqual(len(share), 7, share)  # six rooms and the corridor
+        for room in ("front_mid", "rear_mid"):
+            self.assertGreater(share[room], 0.10, share)
 
     def test_seed_is_repeatable(self):
         self.assertEqual(self.check("real", 5), self.check("real", 5))
