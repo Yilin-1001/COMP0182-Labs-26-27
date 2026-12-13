@@ -757,6 +757,7 @@ class BlindSearch(Node):
         """Room looks, then safety-net views, until every sign is confirmed or nothing is left."""
         m = self.cfg["mission"]
         blacklist, inspected, exited, room_failures, failures = [], [], [], {}, 0
+        net_visited = []  # safety-net stops reached: only the safety net skips them, door looks do not
         while len(self.entrances) < len(self.key):
             if time.monotonic() > deadline:
                 self.get_logger().warning("EXPLORE: time limit reached")
@@ -786,7 +787,7 @@ class BlindSearch(Node):
                     self.log("EXPLORE: no door left; revisiting seen signs before the safety net")
                     self.revisit_seen_signs(deadline)
                     continue
-                nxt = coverage.next_view(grid, costmap, (x, y), blacklist, mode="all", signs=signs,
+                nxt = coverage.next_view(grid, costmap, (x, y), blacklist + net_visited, mode="all", signs=signs,
                                          room_boxes=list(self.room_boxes.values()))
                 if nxt is None:
                     self.log("EXPLORE: every room looked into and every reachable wall seen")
@@ -835,8 +836,10 @@ class BlindSearch(Node):
                 (exited if kind == "exit" else inspected).append(room.centroid)
             else:
                 # a safety-net stop is used once: if the camera is too close to the wall to mark
-                # it as seen, its gain never drops and the same stop would be chosen forever
-                blacklist.append(goal[:2])
+                # it as seen, its gain never drops and the same stop would be chosen forever.
+                # Kept apart from the failed-goal blacklist, which door looks also obey: a door
+                # found later whose view lies near this stop must still be looked through.
+                net_visited.append(goal[:2])
             self.dwell()
 
     def revisit_seen_signs(self, deadline):
