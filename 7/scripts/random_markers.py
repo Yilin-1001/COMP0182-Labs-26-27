@@ -1,7 +1,9 @@
 """Random fruit-sign placements on reachable wall faces, drawn as a top-down map. ROS-free.
 
-A sign may go on any exposed wall face that the robot can drive up to and look at
-head-on. The faces are found from the arena's wall boxes:
+A sign may go on an outer wall (the perimeter_* boxes; --all-walls also allows
+dividers and protrusions, whose faces inside a room are hard to see from the door),
+where the robot can drive up to it and look at it head-on. The faces are found from
+the arena's wall boxes:
 
   1. reachable floor: a grid point is free when the robot's inscribed radius
      (body_radius_m + body_clearance_m from the arena's Nav2 tuning) clears every
@@ -50,6 +52,7 @@ CORRIDOR_RGBA = (1.00, 0.80, 0.50, 0.35)  # light orange
 REACH_COLOUR = "#2e7d32"
 FRUIT_COLOUR = {"banana": "#d9a400", "apple": "#2ca02c", "strawberry": "#d62728"}
 OUT_DIR = LAB / "docs/figures/random_markers"
+OUTER_WALL_PREFIX = "perimeter"
 CORRIDOR = "corridor"
 # Rooms as unions of arena-frame boxes [x0, y0, x1, y1]; the rest of the floor is the
 # corridor. A room's door line is where its dividers end (front y 1.0 / rear y 2.0 in
@@ -237,15 +240,18 @@ def draw_placements(arena, spans, task, rng, min_sep, distinct_faces, tries=2000
     return out
 
 
-def generate(arena, seed, min_sep=0.5, distinct_faces=False):
+def generate(arena, seed, min_sep=0.5, distinct_faces=False, all_walls=False):
     geometry, task, radius = load(arena)
     start = [float(v) for v in task["start"]["pose_arena"]]
     grid = reachable_floor(geometry, start, radius)
     board = float(task["markers"]["board_size_m"])
-    spans = allowed_spans(geometry, wall_faces(geometry), grid, board, radius + VIEW_MARGIN_M)
+    faces = wall_faces(geometry)
+    if not all_walls:
+        faces = [f for f in faces if all(w.startswith(OUTER_WALL_PREFIX) for w in f["walls"])]
+    spans = allowed_spans(geometry, faces, grid, board, radius + VIEW_MARGIN_M)
     placements = draw_placements(arena, spans, task, random.Random(seed), min_sep, distinct_faces)
     return {"arena": arena, "seed": seed, "robot_radius_m": radius, "min_separation_m": min_sep,
-            "placements": placements}, (geometry, task, grid, spans)
+            "walls": "all" if all_walls else "outer", "placements": placements}, (geometry, task, grid, spans)
 
 
 def plot(ax, result, ctx, show_fixed=True, compact=False):
@@ -358,6 +364,8 @@ def main(argv=None):
     parser.add_argument("--count", type=int, default=1, help="draw this many layouts, seeds seed..seed+count-1")
     parser.add_argument("--min-separation", type=float, default=0.5, help="metres between board centres")
     parser.add_argument("--distinct-faces", action="store_true", help="one sign per wall face")
+    parser.add_argument("--all-walls", action="store_true",
+                        help="also allow divider and protrusion faces (default: outer walls only)")
     parser.add_argument("--out", type=Path, default=OUT_DIR, help="output folder")
     args = parser.parse_args(argv)
 
@@ -370,7 +378,7 @@ def main(argv=None):
     args.out.mkdir(parents=True, exist_ok=True)
     results = []
     for seed in range(seed0, seed0 + args.count):
-        result, ctx = generate(arena, seed, args.min_separation, args.distinct_faces)
+        result, ctx = generate(arena, seed, args.min_separation, args.distinct_faces, args.all_walls)
         results.append((result, ctx))
         stem = args.out / f"{arena}_seed{seed}"
         stem.with_suffix(".json").write_text(json.dumps(result, indent=2) + "\n")

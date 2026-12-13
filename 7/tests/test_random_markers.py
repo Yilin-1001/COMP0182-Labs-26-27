@@ -28,6 +28,7 @@ class RandomMarkersTest(unittest.TestCase):
                 # wall just behind the board, open floor just in front of it
                 self.assertTrue(rm.inside_any(boxes, bx - 0.03 * fx, by - 0.03 * fy), (arena, seed, p))
                 self.assertFalse(rm.inside_any(boxes, bx + 0.01 * fx, by + 0.01 * fy), (arena, seed, p))
+            self.assertTrue(p["wall"].startswith(rm.OUTER_WALL_PREFIX), p)  # outer walls only
             # its room is the one holding the floor in front of it
             self.assertEqual(p["room"], rm.room_of(arena, x + 0.05 * fx, y + 0.05 * fy))
         rooms = [p["room"] for p in places.values()]
@@ -65,7 +66,7 @@ class RandomMarkersTest(unittest.TestCase):
     def test_line_of_sight_excludes_the_left_slot(self):
         # real arena: the 0.33 m slot left of left_front_return (x 0.17-0.50, y 0.87-1.37)
         # is reachable only along a 1 cm strip; no head-on view, so no sign on its floor face
-        _, (_, _, _, spans) = rm.generate("real", 0)
+        _, (_, _, _, spans) = rm.generate("real", 0, all_walls=True)
         for s in spans:
             if s["normal"] == (0, 1) and abs(s["line"] - 0.87) < 1e-6:
                 self.assertTrue(all(t > 0.5 or t < 0.17 for t in s["allowed"]), s["allowed"])
