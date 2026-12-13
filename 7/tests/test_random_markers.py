@@ -28,6 +28,10 @@ class RandomMarkersTest(unittest.TestCase):
                 # wall just behind the board, open floor just in front of it
                 self.assertTrue(rm.inside_any(boxes, bx - 0.03 * fx, by - 0.03 * fy), (arena, seed, p))
                 self.assertFalse(rm.inside_any(boxes, bx + 0.01 * fx, by + 0.01 * fy), (arena, seed, p))
+            # its room is the one holding the floor in front of it
+            self.assertEqual(p["room"], rm.room_of(arena, x + 0.05 * fx, y + 0.05 * fy))
+        rooms = [p["room"] for p in places.values()]
+        self.assertEqual(len(set(rooms)), len(rooms), (arena, seed, rooms))  # one fruit per room
         pos = [p["position_arena_m"][:2] for p in places.values()]
         for a in range(len(pos)):
             for b in range(a + 1, len(pos)):
@@ -46,6 +50,14 @@ class RandomMarkersTest(unittest.TestCase):
     def test_practice_arena(self):
         for seed in range(3):
             self.check("practice", seed)
+
+    def test_fixed_signs_are_in_the_rear_rooms(self):
+        # the course's three signs sit one per rear room: checks the room boxes
+        for arena in ("real", "practice"):
+            _, task, _ = rm.load(arena)
+            rooms = [rm.room_of(arena, *spec["position_arena_m"][:2])
+                     for spec in task["markers"]["placements"].values()]
+            self.assertEqual(rooms, ["rear_left", "rear_mid", "rear_right"], arena)
 
     def test_seed_is_repeatable(self):
         self.assertEqual(self.check("real", 5), self.check("real", 5))

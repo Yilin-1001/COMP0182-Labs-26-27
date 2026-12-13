@@ -14,7 +14,9 @@ head-on. The faces are found from the arena's wall boxes:
      strip between that point and the whole board is free of walls (line of sight)
 
 The boards are drawn uniformly over the allowed face length, at least
---min-separation apart, BOARD_OFFSET_M off the wall (as in the fixed task file).
+--min-separation apart, BOARD_OFFSET_M off the wall (as in the fixed task file),
+and at most one per room (ROOMS; the central corridor counts as one room). A sign
+is in the room that holds the floor just in front of it.
 
   python3 scripts/random_markers.py --arena real --seed 3
   python3 scripts/random_markers.py --arena real --seed 1 --count 6   # one sheet, seeds 1..6
@@ -44,6 +46,39 @@ VIEW_MARGIN_M = 0.05     # extra clearance at that viewing point, over the inscr
 NAV_TUNING = {"practice": LAB / "config/nav_tuning.yaml", "real": LAB / "config/nav_tuning_real.yaml"}
 FRUIT_COLOUR = {"banana": "#d9a400", "apple": "#2ca02c", "strawberry": "#d62728"}
 OUT_DIR = LAB / "docs/figures/random_markers"
+CORRIDOR = "corridor"
+# Rooms as arena-frame boxes [x0, y0, x1, y1], first match wins; the rest of the floor
+# is the corridor. A room's door line is where its dividers end (front y 1.0 / rear
+# y 2.0 in the real arena); a side bay ends at its protrusions' tips.
+ROOMS = {
+    "real": {
+        "left_bay": [0.17, 0.87, 0.67, 1.915],
+        "right_bay": [2.51, 1.085, 3.01, 1.915],
+        "rear_left": [0.17, 2.0, 1.17, 2.83],
+        "rear_mid": [1.34, 2.0, 1.84, 2.83],
+        "rear_right": [2.01, 2.0, 3.01, 2.83],
+        "front_left": [0.17, 0.17, 1.17, 1.0],
+        "front_mid": [1.34, 0.17, 1.84, 1.0],
+        "front_right": [2.01, 0.17, 3.01, 1.0],
+    },
+    "practice": {
+        "left_bay": [0.3, 1.9, 1.4, 4.04],
+        "right_bay": [5.0, 1.9, 6.05, 4.04],
+        "rear_left": [0.3, 3.9, 2.35, 5.6],
+        "rear_mid": [2.65, 3.9, 3.7, 5.6],
+        "rear_right": [4.0, 3.9, 6.05, 5.6],
+        "front_left": [0.3, 0.3, 2.35, 2.0],
+        "front_mid": [2.65, 0.3, 3.7, 2.0],
+        "front_right": [4.0, 0.3, 6.05, 2.0],
+    },
+}
+
+
+def room_of(arena, x, y):
+    for name, (x0, y0, x1, y1) in ROOMS[arena].items():
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            return name
+    return CORRIDOR
 
 
 def load(arena):
@@ -163,16 +198,21 @@ def allowed_spans(geometry, faces, grid, board, view_clear):
     return out
 
 
-def draw_placements(spans, task, rng, min_sep, distinct_faces, tries=20000):
-    """One board per marker ID, uniform over the allowed face length, min_sep apart."""
-    pool = [(k, t) for k, s in enumerate(spans) for t in s["allowed"]]
+def draw_placements(arena, spans, task, rng, min_sep, distinct_faces, tries=20000):
+    """One board per marker ID, uniform over the allowed face length, min_sep apart,
+    one per room."""
+    pool = [(k, t, room_of(arena, *face_point(s, t, 0.05)))
+            for k, s in enumerate(spans) for t in s["allowed"]]
     if not pool:
         raise ValueError("No wall face is reachable")
     placements = task["markers"]["placements"]
     stations = list(placements)
     z = float(next(iter(placements.values()))["position_arena_m"][2])
     for _ in range(tries):
-        picks = [rng.choice(pool) for _ in stations]
+        drawn = [rng.choice(pool) for _ in stations]
+        if len({room for _, _, room in drawn}) < len(drawn):
+            continue
+        picks = [(k, t) for k, t, _ in drawn]
         pos = [face_point(spans[k], t, BOARD_OFFSET_M) for k, t in picks]
         if distinct_faces and len({k for k, _ in picks}) < len(picks):
             continue
@@ -180,9 +220,9 @@ def draw_placements(spans, task, rng, min_sep, distinct_faces, tries=20000):
                for a in range(len(pos)) for b in range(a + 1, len(pos))):
             break
     else:
-        raise ValueError(f"Could not place {len(stations)} signs {min_sep} m apart")
+        raise ValueError(f"Could not place {len(stations)} signs {min_sep} m apart, one per room")
     out = {}
-    for station, (k, t), (x, y) in zip(stations, picks, pos):
+    for station, (k, t, room), (x, y) in zip(stations, drawn, pos):
         face = spans[k]
         marker_id = int(placements[station]["id"])
         out[station] = {
@@ -191,6 +231,7 @@ def draw_placements(spans, task, rng, min_sep, distinct_faces, tries=20000):
             "position_arena_m": [round(x, 3), round(y, 3), z],
             "facing_yaw_arena_rad": round(math.atan2(face["normal"][1], face["normal"][0]), 6),
             "wall": "+".join(face["walls"]),
+            "room": room,
         }
     return out
 
@@ -201,7 +242,7 @@ def generate(arena, seed, min_sep=0.5, distinct_faces=False):
     grid = reachable_floor(geometry, start, radius)
     board = float(task["markers"]["board_size_m"])
     spans = allowed_spans(geometry, wall_faces(geometry), grid, board, radius + VIEW_MARGIN_M)
-    placements = draw_placements(spans, task, random.Random(seed), min_sep, distinct_faces)
+    placements = draw_placements(arena, spans, task, random.Random(seed), min_sep, distinct_faces)
     return {"arena": arena, "seed": seed, "robot_radius_m": radius, "min_separation_m": min_sep,
             "placements": placements}, (geometry, task, grid, spans)
 
@@ -216,6 +257,15 @@ def plot(ax, result, ctx, show_fixed=True, compact=False):
               interpolation="nearest", zorder=0)
     for x0, y0, x1, y1 in rects(geometry):
         ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc="#555555", ec="none", zorder=1))
+    for name, (x0, y0, x1, y1) in ROOMS[result["arena"]].items():  # one fruit per room
+        ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc="none", ec="#7a5cc4", lw=1.0,
+                               ls=(0, (4, 3)), zorder=4))
+        if not compact:
+            ax.text((x0 + x1) / 2, (y0 + y1) / 2, name.replace("_", "\n"), color="#7a5cc4",
+                    fontsize=7, ha="center", va="center", alpha=0.8, zorder=4)
+    if not compact:
+        ax.text(sum(ROOMS[result["arena"]]["rear_mid"][0::2]) / 2, task["start"]["pose_arena"][1] - 0.3,
+                CORRIDOR, color="#7a5cc4", fontsize=7, ha="center", alpha=0.8, zorder=4)
     board = float(task["markers"]["board_size_m"])
     for s in spans:  # where a sign may go (board centres)
         ts = s["allowed"]
@@ -270,7 +320,8 @@ def details(result):
         lines.append(f"{station}  {p['fruit']} (id {p['id']})\n"
                      f"    x={x:.2f}  y={y:.2f}  z={z:.2f} m\n"
                      f"    facing {math.degrees(p['facing_yaw_arena_rad']):+.0f} deg\n"
-                     f"    on {p['wall'].replace('+', ' + ')}")
+                     f"    on {p['wall'].replace('+', ' + ')}\n"
+                     f"    room: {p['room']}")
     return "\n\n".join(lines)
 
 
@@ -282,7 +333,8 @@ def legend(fig, **kw):
                Patch(fc=matplotlib_green(), label="reachable floor (robot centre)"),
                Line2D([], [], color="#4c9be8", lw=1.5, label="allowed board centres"),
                Line2D([], [], color="#999999", marker="x", lw=0, label="current fixed signs"),
-               Line2D([], [], color="black", marker=">", lw=0, label="start A")]
+               Line2D([], [], color="black", marker=">", lw=0, label="start A"),
+               Line2D([], [], color="#7a5cc4", ls="--", lw=1, label="room (max one fruit; rest = corridor)")]
     handles += [Line2D([], [], color=c, lw=5, label=f"{f} sign, arrow = facing")
                 for f, c in FRUIT_COLOUR.items()]
     fig.legend(handles=handles, fontsize=8, frameon=False, **kw)
@@ -328,7 +380,7 @@ def main(argv=None):
         for station, p in result["placements"].items():
             x, y, _ = p["position_arena_m"]
             print(f"  {station} {p['fruit']:<10} id {p['id']:>2}  x={x:.2f} y={y:.2f} "
-                  f"facing {math.degrees(p['facing_yaw_arena_rad']):+4.0f} deg  on {p['wall']}")
+                  f"facing {math.degrees(p['facing_yaw_arena_rad']):+4.0f} deg  room {p['room']:<11} on {p['wall']}")
     if args.count > 1:
         cols = 3
         rows = math.ceil(args.count / cols)
