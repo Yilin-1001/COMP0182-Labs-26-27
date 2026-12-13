@@ -944,6 +944,28 @@ class BlindSearch(Node):
                 return px, py, math.atan2(xy[1] - py, xy[0] - px)
         return None
 
+    def look_park_pose(self, grid, costmap, profile, view, distances=(0.5, 0.4, 0.6)):
+        """Parking for a sign confirmed from a look pose, used only when park_pose finds none.
+
+        A free, reachable stop on the sign's facing 0.4-0.6 m in front of it with a clear line
+        of sight, facing the sign; else the look pose itself, where the robot already stood
+        and read the sign."""
+        m, facing = profile.marker, profile.facing
+        x, y, _ = self.robot_pose()
+        reach = reachable_mask(costmap, x, y)
+        for d in distances:
+            px, py = float(m[0] + d * facing[0]), float(m[1] + d * facing[1])
+            ix, iy = costmap.to_cell(px, py)
+            if not (costmap.inside(ix, iy) and reach[int(iy), int(ix)] and grid.is_free(px, py)):
+                continue
+            cost = costmap.value(px, py)
+            if cost < 0 or cost >= 99:
+                continue
+            if not line_of_sight(grid, (px, py), (float(m[0]), float(m[1])), unknown_blocks=True):
+                continue
+            return (px, py, math.atan2(m[1] - py, m[0] - px)), "look_front"
+        return tuple(float(v) for v in view), "look_pose"
+
     def name_rooms(self):
         """room_1..3 = left to right as seen by someone facing the signs (for the record).
 
@@ -1000,6 +1022,10 @@ class BlindSearch(Node):
                                           "keeping the camera position")
         grid, costmap, profile, _, _, _ = self.entrance_plan(mid, since_ns=arrived_ns, marker_xy=fused_xy)
         park, method = park_pose(grid, costmap, profile, view, **settings.park_kwargs(self.cfg))
+        if park is None and entrance.get("kind") == "look":
+            # only where park_pose finds nothing (a stop before): park_pose assumes the sign faces
+            # the door; a sign read head-on from a look pose may not, so park in front of it
+            park, method = self.look_park_pose(grid, costmap, profile, view)
         if park is None:
             raise MissionError(f"No safe parking pose inside {room}")
         self.debug_poses["park"] = park
