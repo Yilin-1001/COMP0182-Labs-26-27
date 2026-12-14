@@ -399,6 +399,237 @@ def fig_results(plt, panels, ctx, path):
     plt.close(fig)
 
 
+# ------------------------------------------------------------------ paper figure
+P_OK, P_BAD = "#2f5d9e", "#d1352b"           # outcome: calm blue for success, red only for failure
+P_WALL, P_ROOM, P_START = "#3c3c3c", "#ececec", "#dce8f5"
+P_INK, P_INK2, P_RULE = "#1a1a1a", "#6b6b6b", "#c8c8c8"
+REGION_NAME = {"corridor": "Corridor", "front_left": "Front left", "front_mid": "Front mid",
+               "front_right": "Front right", "rear_left": "Rear left", "rear_mid": "Rear mid",
+               "rear_right": "Rear right"}
+WALL_KIND = {"back_door": "Facing the door", "back": "Facing the door", "back_offset": "Beside the doorway",
+             "side": "Side wall", "bay_left": "Corridor bay", "bay_right": "Corridor bay"}
+
+
+def paper_style(plt):
+    plt.rcParams.update({
+        "font.family": "sans-serif", "font.sans-serif": ["Liberation Sans", "Arial", "DejaVu Sans"],
+        "font.size": 7, "axes.titlesize": 7.5, "axes.labelsize": 7, "xtick.labelsize": 6.5,
+        "ytick.labelsize": 6.5, "legend.fontsize": 6.5, "axes.linewidth": 0.6, "xtick.major.width": 0.6,
+        "ytick.major.width": 0.6, "xtick.major.size": 2.5, "ytick.major.size": 2.5, "pdf.fonttype": 42,
+        "ps.fonttype": 42, "axes.edgecolor": P_INK, "xtick.color": P_INK, "ytick.color": P_INK,
+        "axes.labelcolor": P_INK, "text.color": P_INK})
+
+
+def panel_label(fig, ax, letter, title, dx=-0.02):
+    box = ax.get_position()
+    fig.text(box.x0 + dx, box.y1 + 0.012, letter, fontsize=9, fontweight="bold", va="bottom", ha="left")
+    fig.text(box.x0 + dx + 0.022, box.y1 + 0.012, title, fontsize=7.5, va="bottom", ha="left")
+
+
+def paper_map(ax, cases, rows, ctx):
+    from matplotlib.patches import Rectangle
+    import spawn
+
+    geometry, task = ctx[0], ctx[1]
+    w, h = geometry["arena_size_m"]
+    for boxes in rm.ROOMS["real"].values():
+        for x0, y0, x1, y1 in boxes:
+            ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc=P_ROOM, ec="none", zorder=0))
+    step = spawn.GRID_STEP_M
+    for x, y in spawn.candidates(geometry, task, "random"):  # allowed start area
+        ax.add_patch(Rectangle((x - step / 2, y - step / 2), step, step, fc=P_START, ec="none", zorder=0.5))
+    for x0, y0, x1, y1 in rm.rects(geometry):
+        ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc=P_WALL, ec="none", zorder=1))
+
+    scored = [c for c in cases if rows[c["case"]]["state"] in ("success", "failure")]
+    # success per region as the target: room name and k / n
+    tk, tn = Counter(), Counter()
+    for c in scored:
+        tn[c["target_region"]] += 1
+        tk[c["target_region"]] += rows[c["case"]]["state"] == "success"
+    # room name and score away from the sign walls and the starts
+    spots = {"rear_left": (0.67, 2.42), "rear_mid": (1.59, 2.30), "rear_right": (2.51, 2.42),
+             "front_left": (0.67, 0.56), "front_mid": (1.59, 0.62), "front_right": (2.22, 0.84),
+             "corridor": (1.59, 1.10)}
+    halo = dict(fc="white", ec="none", alpha=0.75, pad=0.6)
+    for name, (x, y) in spots.items():
+        bad = tk[name] < tn[name]
+        score = dict(fontsize=8.5, fontweight="bold", color=P_BAD if bad else P_INK, zorder=6)
+        if name == "corridor":
+            ax.text(x - 0.03, y, REGION_NAME[name], fontsize=6.5, color=P_INK2, ha="right", va="center",
+                    zorder=6, bbox=halo)
+            ax.text(x + 0.03, y, f"{tk[name]}/{tn[name]}", ha="left", va="center", bbox=halo, **score)
+            continue
+        ax.text(x, y + 0.02, REGION_NAME[name], fontsize=6.5, color=P_INK2, ha="center", va="bottom", zorder=6)
+        ax.text(x, y, f"{tk[name]}/{tn[name]}", ha="center", va="top", **score)
+
+    # starts: position and heading
+    for c in scored:
+        st, ok = c["start"], rows[c["case"]]["state"] == "success"
+        col = P_OK if ok else P_BAD
+        ax.annotate("", (st["x"] + 0.13 * math.cos(st["yaw"]), st["y"] + 0.13 * math.sin(st["yaw"])),
+                    (st["x"], st["y"]), arrowprops=dict(arrowstyle="-|>,head_length=0.35,head_width=0.18",
+                                                        color=col, lw=0.6, shrinkA=0, shrinkB=0), zorder=4)
+        ax.plot(st["x"], st["y"], "o", ms=2.2, color=col, mew=0, zorder=5)
+
+    # signs: one dot per sign, coloured by its case's outcome; failed targets marked
+    fails = []
+    for c in scored:
+        ok = rows[c["case"]]["state"] == "success"
+        for s in c["signs"]:
+            x, y = s["x"] + 0.05 * math.cos(s["yaw"]), s["y"] + 0.05 * math.sin(s["yaw"])
+            if ok:
+                ax.plot(x, y, "o", ms=3.0, color=P_OK, mec="white", mew=0.3, alpha=0.85, zorder=5)
+            elif s["fruit"] == "banana":
+                fails.append((c["case"], x, y, s["yaw"]))
+            else:
+                ax.plot(x, y, "o", ms=3.0, mfc="white", mec=P_BAD, mew=0.6, zorder=5)
+    for k, x, y, yaw in fails:
+        ax.plot(x, y, "X", ms=5.5, color=P_BAD, mec="white", mew=0.4, zorder=7)
+    # trial numbers of failed targets, in white on the wall behind them (nearby ones together)
+    groups = []
+    for k, x, y, yaw in sorted(fails, key=lambda f: (f[1], f[2])):
+        for g in groups:
+            if math.hypot(g["x"] - x, g["y"] - y) < 0.35 and g["yaw"] == yaw:
+                g["ks"].append(k)
+                g["x"] = (g["x"] + x) / 2
+                break
+        else:
+            groups.append({"ks": [k], "x": x, "y": y, "yaw": yaw})
+    for g in groups:
+        bx, by = g["x"] - 0.15 * math.cos(g["yaw"]), g["y"] - 0.15 * math.sin(g["yaw"])
+        vertical = abs(math.cos(g["yaw"])) > 0.5
+        ax.text(bx, by, ", ".join(f"#{k}" for k in sorted(g["ks"])), fontsize=5.5, color="white",
+                fontweight="bold", ha="center", va="center", rotation=90 if vertical else 0, zorder=8)
+
+    # 1 m scale bar under the map
+    ax.plot([w - 1.0, w], [-0.07, -0.07], color=P_INK, lw=1.0, solid_capstyle="butt", clip_on=False)
+    ax.text(w - 0.5, -0.10, "1 m", fontsize=6, ha="center", va="top")
+    ax.set_xlim(-0.02, w + 0.02)
+    ax.set_ylim(-0.02, h + 0.02)
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+
+def forest_rows(cases, rows):
+    scored = [c for c in cases if rows[c["case"]]["state"] in ("success", "failure")]
+    ok = {c["case"]: rows[c["case"]]["state"] == "success" for c in scored}
+
+    def group(key):
+        out = defaultdict(list)
+        for c in scored:
+            out[key(c)].append(ok[c["case"]])
+        return out
+
+    target = {c["case"]: next(s for s in c["signs"] if s["fruit"] == "banana") for c in scored}
+    blocks = [("All trials", {"All trials": list(ok.values())}),
+              ("Start", {"Hidden (no sign in view)": group(lambda c: c["start"]["signs_in_sight"] == 0)[True],
+                         "One sign in view": group(lambda c: c["start"]["signs_in_sight"] == 0)[False]}),
+              ("Target room", {REGION_NAME[r]: v for r, v in sorted(group(lambda c: c["target_region"]).items(),
+                                                                       key=lambda kv: list(REGION_NAME).index(kv[0]))}),
+              ("Target sign position", dict(sorted(group(lambda c: WALL_KIND[target[c["case"]]["cell"]]).items(),
+                                                   key=lambda kv: list(dict.fromkeys(WALL_KIND.values())).index(kv[0]))))]
+    return blocks
+
+
+def paper_forest(ax, cases, rows):
+    blocks = forest_rows(cases, rows)
+    y, ticks, labels, heads = 0, [], [], []
+    for head, groups in blocks:
+        if head != "All trials":
+            heads.append((y, head))
+            y += 1
+        for name, vals in groups.items():
+            if not vals:
+                continue
+            k, n = sum(vals), len(vals)
+            lo, hi = clopper_pearson(k, n)
+            col = P_BAD if k < n else P_OK
+            bold = head == "All trials"
+            ax.plot([100 * lo, 100 * hi], [y, y], color=col, lw=0.9 if bold else 0.7, solid_capstyle="butt")
+            ax.plot(100 * k / n, y, "D" if bold else "o", ms=4.2 if bold else 3.2, color=col, mec="white", mew=0.4)
+            ax.text(103, y, f"{k}/{n}", fontsize=6.5, va="center", ha="left", fontweight="bold" if bold else None,
+                    color=P_INK, clip_on=False)
+            ticks.append(y)
+            labels.append(name)
+            y += 1
+        y += 0.4
+    for yy, head in heads:
+        ax.text(-0.01, yy, head, transform=ax.get_yaxis_transform(), fontsize=6.5, fontweight="bold",
+                ha="right", va="center")
+    ax.set_yticks(ticks)
+    ax.set_yticklabels(labels)
+    ax.tick_params(axis="y", length=0, pad=3)
+    for t in ax.get_yticklabels():
+        if t.get_text() == "All trials":
+            t.set_fontweight("bold")
+    ax.set_ylim(y - 0.6, -0.8)
+    ax.set_xlim(40, 100)
+    ax.set_xticks([40, 60, 80, 100])
+    ax.set_xlabel("Success rate (%), 95 % exact CI")
+    ax.axvline(100, color=P_RULE, lw=0.5, zorder=0)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+
+
+def paper_headings(ax, cases):
+    sectors = Counter(c["start"]["sector"] for c in cases)
+    theta = np.arange(8) * math.pi / 4
+    ax.bar(theta, [sectors[k] for k in range(8)], width=math.pi / 4 * 0.82, color=P_OK, alpha=0.75, lw=0)
+    ax.set_xticks(theta)
+    ax.set_xticklabels(["E", "", "N", "", "W", "", "S", ""], fontsize=6, color=P_INK2)
+    ax.tick_params(axis="x", pad=-1)
+    top = max(sectors.values())
+    ax.set_yticks([top])
+    ax.set_yticklabels([str(top)], fontsize=5.5, color=P_INK2)
+    ax.set_rlabel_position(22.5)
+    ax.grid(color=P_RULE, lw=0.4)
+    ax.spines["polar"].set_linewidth(0.5)
+
+
+def fig_paper(plt, cases, rows, ctx, path):
+    """One-glance figure in a paper's style: (a) every trial on the arena map, coloured by
+    outcome; (b) success rate with exact CIs by condition; (c) start headings."""
+    from matplotlib.lines import Line2D
+
+    paper_style(plt)
+    fig = plt.figure(figsize=(7.16, 4.2))
+    ax = fig.add_axes([0.035, 0.115, 0.50, 0.79])
+    paper_map(ax, cases, rows, ctx)
+    fb = fig.add_axes([0.745, 0.43, 0.20, 0.475])
+    paper_forest(fb, cases, rows)
+    pc = fig.add_axes([0.635, 0.045, 0.13, 0.18], projection="polar")
+    paper_headings(pc, cases)
+
+    scored = [c for c in cases if rows[c["case"]]["state"] in ("success", "failure")]
+    k = sum(rows[c["case"]]["state"] == "success" for c in scored)
+    hidden = sum(c["start"]["signs_in_sight"] == 0 for c in scored)
+    n_regions = len({c["target_region"] for c in scored})
+    panel_label(fig, ax, "a", f"{len(scored)} randomised trials: {3 * len(scored)} sign placements, "
+                               f"{len(scored)} start poses ({hidden} hidden)", dx=-0.025)
+    panel_label(fig, fb, "b", "Success by condition", dx=-0.16)
+    fig.text(0.585, 0.275, "c", fontsize=9, fontweight="bold", va="bottom")
+    fig.text(0.607, 0.275, "Start headings (trials per 45°)", fontsize=7.5, va="bottom")
+    fig.text(0.81, 0.13, f"{k}/{len(scored)} trials completed\n(all three signs confirmed,\n"
+                         f"parked in the target room)\n{n_regions} target rooms, 16 wall\npositions, 8 headings",
+             fontsize=6.5, va="center", ha="left", color=P_INK2, linespacing=1.35)
+
+    hs = [Line2D([], [], color=P_OK, marker="o", lw=0, ms=3.5, mec="white", mew=0.3, label="Sign, trial succeeded"),
+          Line2D([], [], color=P_BAD, marker="o", mfc="white", lw=0, ms=3.5, mew=0.6, label="Sign, trial failed"),
+          Line2D([], [], color=P_BAD, marker="X", lw=0, ms=5, mec="white", mew=0.4, label="Target of a failed trial"),
+          Line2D([], [], color=P_OK, marker=r"$\rightarrow$", lw=0, ms=7, label="Start pose and heading"),
+          Line2D([], [], color=P_START, marker="s", lw=0, ms=6, label="Allowed start area"),
+          Line2D([], [], color=P_ROOM, marker="s", lw=0, ms=6, label="Room floor")]
+    if k == len(scored):
+        hs = [hs[0], hs[3], hs[4], hs[5]]
+    fig.legend(handles=hs, loc="lower left", bbox_to_anchor=(0.025, 0.0), ncol=3, frameon=False,
+               handletextpad=0.3, columnspacing=1.0, fontsize=6.3)
+    fig.savefig(path.with_suffix(".pdf"))
+    fig.savefig(path.with_suffix(".png"), dpi=300)
+    plt.close(fig)
+    plt.rcdefaults()
+
+
 def fig_markers(plt, cases, rows, ctx, path):
     fig, ax = plt.subplots(figsize=(10, 9.2))
     base(ax, ctx)
@@ -655,6 +886,7 @@ def main(argv=None):
     geometry, task, radius = rm.load("real")
     ctx = (geometry, task, rm.reachable_floor(geometry, [float(v) for v in task["start"]["pose_arena"]], radius), [])
     plt.rcParams["pdf.fonttype"] = 42
+    fig_paper(plt, cases, rows, ctx, out / "paper_trials")
     fig_coverage(plt, cases, rows, ctx, out / "coverage")
     fig_results(plt, [("Results", cases, rows)], ctx, out / "results")
     if args.compare:
