@@ -193,6 +193,8 @@ def options(argv=None):
 
 def main():
     args = options()
+    if os.environ.get("MAS_NETWORK") in ("dds", "zenoh") or os.environ.get("RMW_IMPLEMENTATION") == "rmw_zenoh_cpp":
+        raise SystemExit("Source network/env_sim.sh before running Gazebo")
     port = 11861 + args.domain
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

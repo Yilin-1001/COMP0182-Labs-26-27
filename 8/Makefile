@@ -1,8 +1,13 @@
 SHELL := /bin/bash
 PYTHON ?= python3
 RUFF ?= ruff
+# A sourced network profile owns the ROS settings, including the domain.
+ifdef MAS_NETWORK
+ENV_FILE := ../network/.env
+else
 ENV_FILE ?= .env
 -include $(ENV_FILE)
+endif
 
 # ARENA=real: the real-size arena of Lab 7 with three robots (Challenge 2, docs/PLAN.md)
 ARENA ?= lab8
@@ -182,3 +187,10 @@ branches: ## View the first point-robot conflict and its alternatives (PART=dete
 
 plan: ## Use your CBS to plan routes and check footprint clearance before saving the schedule
 	@$(PLAN_VIEW) schedule "$(SCHEDULE)" --max-expansions "$(MAX_EXPANSIONS)"
+
+.PHONY: check-hardware
+check-hardware: require-domain ## Check every robot in the selected hardware profile without moving it
+	@[[ "$$USE_SIM_TIME" == false && "$$ROS_LOCALHOST_ONLY" == 0 && -n "$$MAS_ROBOTS" ]] || { \
+	  echo "Source network/env_dds.sh or network/env_zenoh.sh first." >&2; exit 2; }
+	@$(ROS_BASE) ../network/check_network.sh && \
+	  for robot in $$MAS_ROBOTS; do python3 scripts/check_hardware.py "$$robot" || exit $$?; done

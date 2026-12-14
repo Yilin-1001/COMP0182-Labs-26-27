@@ -105,3 +105,27 @@ def test_replay_waits_for_continuous_fresh_tf_before_first_move():
     io.observe = lambda: {"A": rx.Observation((1., 1.), 0.75 if len(ticks) < 6 else 0.04, 0.01)}
     io.wait_ready(timeout=0.05, warmup_s=1.)
     assert len(ticks) >= 16
+
+
+def test_network_profile_checks_hardware_before_discovery(monkeypatch, tmp_path):
+    from marl_swap import real_run
+
+    calls = []
+    monkeypatch.setenv("MAS_NETWORK", "zenoh")
+    monkeypatch.setenv("ROS_DOMAIN_ID", "42")
+    monkeypatch.setenv("MAS_ROBOTS", "tb_a tb_b tb_c")
+    monkeypatch.setattr(real_run.os, "environ", dict(real_run.os.environ))
+    monkeypatch.setattr(real_run.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+
+    def discover(names):
+        assert names == ["tb_a", "tb_b", "tb_c"]
+        assert calls == [["make", "check-hardware"]]
+        raise RuntimeError("end of preflight")
+
+    monkeypatch.setattr(real_run, "discover", discover)
+    args = ["--out-dir", str(tmp_path / "preview"), "--domain", "42", "--robots"]
+    with pytest.raises(RuntimeError, match="Robot names"):
+        real_run.main(args + ["tb_b", "tb_a", "tb_c"])
+    assert not calls
+    with pytest.raises(RuntimeError, match="end of preflight"):
+        real_run.main(args + ["tb_a", "tb_b", "tb_c"])

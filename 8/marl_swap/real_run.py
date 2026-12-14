@@ -74,10 +74,20 @@ def main(argv=None):
     print(json.dumps(dict(names=names, domain=args.domain, method=args.method, dry_run=True, commands=stages), indent=2), flush=True)
     if args.check_config:
         return 0
+    mode = os.environ.get("MAS_NETWORK")
+    if mode and not args.localhost_only:
+        if mode == "sim" or str(args.domain) != os.environ.get("ROS_DOMAIN_ID"):
+            raise RuntimeError("Source the matching hardware profile and use its domain")
+        if args.robots != os.environ.get("MAS_ROBOTS", "").split():
+            raise RuntimeError("Robot names and order must match REAL_ROBOTS in network/.env")
+    if args.localhost_only and os.environ.get("RMW_IMPLEMENTATION") == "rmw_zenoh_cpp":
+        raise RuntimeError("Use network/env_sim.sh for isolated local tests")
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=False)
     os.environ.update(ROS_DOMAIN_ID=str(args.domain), ROS_LOCALHOST_ONLY="1" if args.localhost_only else "0",
                       USE_SIM_TIME="false", ROS_LOG_DIR=str(out.resolve()/"ros"))
+    if mode in ("dds", "zenoh") and not args.localhost_only:
+        subprocess.run(["make", "check-hardware"], cwd=LAB8, check=True)
     discover(args.robots)
     with ExitStack() as viewer_stack, ExitStack() as stack:
         for stage, cmd in stages.items():
