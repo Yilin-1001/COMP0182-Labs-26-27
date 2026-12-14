@@ -164,13 +164,14 @@ def base(ax, ctx, labels=True):
         side.set_visible(False)
 
 
-def fruit_handles():
+def fruit_handles(pending=True):
     from matplotlib.lines import Line2D
     hs = [Line2D([], [], color=c, marker="s", lw=0, ms=8, label=f) for f, c in FRUIT.items()]
     hs += [Line2D([], [], color=INK, marker="o", lw=0, ms=7, mfc="none", label="confirmed from its entrance view"),
            Line2D([], [], color=INK, marker="^", lw=0, ms=7, mfc="none", label="confirmed head-on (REVISIT)"),
-           Line2D([], [], color=INK, marker="x", lw=0, ms=7, label="not confirmed"),
-           Line2D([], [], color="#aaaaaa", marker="o", lw=0, ms=7, label="not run yet")]
+           Line2D([], [], color=INK, marker="x", lw=0, ms=7, label="not confirmed")]
+    if pending:
+        hs.append(Line2D([], [], color="#aaaaaa", marker="o", lw=0, ms=7, label="not run yet"))
     return hs
 
 
@@ -209,7 +210,8 @@ def fig_markers(plt, cases, rows, ctx, path):
     ax.set_title(f"Sign positions in {len(cases)} cases ({3 * len(cases)} signs): "
                  "colour = fruit, shape = how it was confirmed; wall text = wall kind, successful / run cases",
                  fontsize=10, color=INK)
-    ax.legend(handles=fruit_handles(), loc="upper center", bbox_to_anchor=(0.5, -0.01), ncol=4, frameon=False,
+    pending = any(rows[c["case"]]["state"] not in ("success", "failure") for c in cases)
+    ax.legend(handles=fruit_handles(pending), loc="upper center", bbox_to_anchor=(0.5, -0.01), ncol=4, frameon=False,
               fontsize=8)
     fig.tight_layout()
     fig.savefig(path, dpi=150)
@@ -232,9 +234,10 @@ def fig_starts(plt, cases, rows, ctx, path):
     ax.set_title(f"{len(cases)} start poses (arrow = heading)", fontsize=11, color=INK)
     hs = [Line2D([], [], color=GOOD, marker="o", lw=0, label="success"),
           Line2D([], [], color=BAD, marker="o", mfc="white", lw=0, label="failure"),
-          Line2D([], [], color="#aaaaaa", marker="o", lw=0, label="not run yet"),
           Line2D([], [], color=INK, marker="o", lw=0, mfc="none", label="hidden: no sign in sight"),
           Line2D([], [], color=INK, marker="s", lw=0, mfc="none", label="1 sign in sight (no hidden spot exists)")]
+    if any(rows[c["case"]]["state"] not in ("success", "failure") for c in cases):
+        hs.insert(2, Line2D([], [], color="#aaaaaa", marker="o", lw=0, label="not run yet"))
     ax.legend(handles=hs, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=3, frameon=False, fontsize=8)
 
     polar = fig.add_axes([0.70, 0.52, 0.26, 0.38], projection="polar")
