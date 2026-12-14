@@ -17,7 +17,7 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterFile, ParameterValue
 
 
-def _nodes(context):
+def _nodes(context, *, hardware_dqn=False):
     name = LaunchConfiguration("robot_name").perform(context)
     if not re.fullmatch(r"tb_[A-Za-z0-9_]+", name):
         raise ValueError("robot_name must be tb_<NAME> (e.g. tb_ada)")
@@ -38,6 +38,9 @@ def _nodes(context):
         raise ValueError(f"{tuning_file.name} must contain positive finite numbers")
     print(f"[nav.launch] {name}: Nav2 tuning {tuning_file}", flush=True)
 
+    if hardware_dqn:
+        collision_check = True
+        tuning.update(max_speed_mps=0.06, max_turn_rate_radps=0.3)
     radius = tuning["body_radius_m"] + tuning["body_clearance_m"]
     square = json.dumps(
         [[radius, radius], [radius, -radius], [-radius, -radius], [-radius, radius]]
@@ -97,6 +100,10 @@ def _nodes(context):
             }],
         )
     )
+    if hardware_dqn:
+        actions.pop()  # FollowPath needs no student planner
+        servers = [s for s in servers if s[1] in ("controller_server", "velocity_smoother", "collision_monitor")]
+        params = params[1:]  # use only the scoped YAML with the isolated velocity output
     for package, executable in servers:
         actions.append(
             Node(

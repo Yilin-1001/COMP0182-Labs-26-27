@@ -228,6 +228,7 @@ class OnlineDispatch:
     def __init__(self, grid: ArenaGrid, policy: OnlinePolicy, method: str):
         self.grid, self.policy, self.method = grid, policy, method
         self.retry_at, self.decision_ms, self.shielded = 0.0, [], 0
+        self.strict_barrier = False
         self.pending: set[str] = set()       # robots moving at the last decision
         self.decided_at = -math.inf
 
@@ -235,7 +236,7 @@ class OnlineDispatch:
         """True while the last tick has not ended."""
         states = ctrl.core.robots
         self.pending = {n for n in self.pending if states[n].status in (Status.IN_TRANSIT, Status.DEFERRED)}
-        return bool(self.pending) and ctrl.elapsed - self.decided_at < TICK_TIMEOUT_S
+        return bool(self.pending) and (self.strict_barrier or ctrl.elapsed - self.decided_at < TICK_TIMEOUT_S)
 
     def requests(self, ctrl: Controller) -> list[dict[str, Move]]:
         states = ctrl.core.robots
@@ -724,7 +725,7 @@ class RosIO:
         from tf2_ros import Buffer, TransformListener
 
         self.rclpy, self.FollowPath, self.SpeedLimit = rclpy, FollowPath, SpeedLimit
-        rclpy.init()
+        rclpy.init(**self.init_options())
         self.grid = grid
         self.node = rclpy.create_node("marl_swap_executor", parameter_overrides=[
             Parameter("use_sim_time", Parameter.Type.BOOL, real_names is None)])
@@ -754,6 +755,9 @@ class RosIO:
                                           lambda m, n=name: self.cm[n].__setitem__("in", m.linear.x), 10)
             self.node.create_subscription(Twist, f"/{ns}/cmd_vel",
                                           lambda m, n=name: self.cm[n].__setitem__("out", m.linear.x), 10)
+
+    def init_options(self):
+        return {}
 
     def _odometry(self, name, message):
         self.odom[name] = message
@@ -863,6 +867,8 @@ class RosIO:
     def _accepted(self, name: str, seq: int, future) -> None:
         handle = future.result()
         if seq != self.goal_seq[name]:
+            if handle is not None and handle.accepted:
+                handle.cancel_goal_async()
             return
         if handle is None or not handle.accepted:
             self.nav[name] = "rejected"

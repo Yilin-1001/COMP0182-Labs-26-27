@@ -17,10 +17,42 @@ from marl_swap.real_maps import MAPS, OFFICIAL_LABEL, official_obstacles, planni
 from marl_swap.model import Scenario
 from marl_swap.preview import preview_data, publish_preview
 
-# SIM preflight limits. These do not certify hardware localisation.
+# Shared localisation limits for preflight and hardware execution.
 MAX_SIGMA = (0.05, 0.05, math.radians(10))
 MAX_AMCL_AGE = 2.0
+MAX_SCAN_AGE = 0.5
 CLOCK_SKEW_S = rx.CLOCK_SKEW_S
+
+
+def uncertainty_problem(variance):
+    if variance is None or len(variance) != 3:
+        return "missing AMCL covariance"
+    for axis, v, limit in zip(("x", "y", "yaw"), variance, MAX_SIGMA):
+        if not math.isfinite(v) or v < 0:
+            return f"invalid {axis} AMCL variance"
+        if v > limit**2:
+            unit, scale = ("deg", 180 / math.pi) if axis == "yaw" else ("cm", 100)
+            return (f"high AMCL uncertainty, sigma {axis}={math.sqrt(v)*scale:.2f} {unit} "
+                    f"(limit {limit*scale:.2f} {unit})")
+    return ""
+
+
+def feedback_problem(scan_age, amcl_age, variance):
+    for label, age, limit in (("scan", scan_age, MAX_SCAN_AGE), ("AMCL", amcl_age, MAX_AMCL_AGE)):
+        if not math.isfinite(age):
+            return f"missing or invalid {label} timestamp"
+        if age < -CLOCK_SKEW_S:
+            return f"future {label} timestamp by {-age:.3f} s (limit {CLOCK_SKEW_S:.3f} s)"
+        if age > limit:
+            return f"stale {label}, age {age:.3f} s (limit {limit:.3f} s)"
+    return uncertainty_problem(variance)
+
+
+def check_pose_window(name, history):
+    for _, _, _, variance in reversed(history):
+        problem = uncertainty_problem(variance)
+        if problem:
+            raise ValueError(f"{name}: {problem} in last three AMCL samples")
 
 
 @dataclass(frozen=True)
@@ -42,8 +74,8 @@ def checked_cell(grid, name, pose):
                               ("AMCL", pose.amcl_age, MAX_AMCL_AGE)):
         if not -CLOCK_SKEW_S <= age <= limit:
             raise ValueError(f"{name}: missing or stale {label}")
-    if pose.variance is None or not all(0 <= v <= s*s for v, s in zip(pose.variance, MAX_SIGMA, strict=True)):
-        raise ValueError(f"{name}: high AMCL uncertainty")
+    if problem := uncertainty_problem(pose.variance):
+        raise ValueError(f"{name}: {problem}")
     if not pose.stable:
         raise ValueError(f"{name}: waiting for stationary, stable AMCL and TF")
     return start_cell(grid, name, pose.xy)
@@ -215,8 +247,9 @@ class ManualPoses:
         if not self.map_ok:
             raise ValueError("Waiting for verified /map")
         obs, now = self.io.observe(), self.io.now()
+        hardware = getattr(self.io, "hardware_dqn", False)
         for n, stamp in self.scan_stamp.items():
-            if not -CLOCK_SKEW_S <= now - stamp <= 1.0:
+            if not hardware and not -CLOCK_SKEW_S <= now - stamp <= 1.0:
                 raise ValueError(f"{n}: missing or stale scan, check host and robot clocks")
         estimates = {}
         for n, o in obs.items():
@@ -224,6 +257,10 @@ class ManualPoses:
             if not h or odom is None:
                 raise ValueError(f"{n}: waiting for manual initial pose and AMCL feedback")
             stamp, _, _, variance = h[-1]
+            if hardware:
+                if problem := feedback_problem(now - self.scan_stamp[n], now - stamp, variance):
+                    raise ValueError(f"{n}: {problem}")
+                check_pose_window(n, h)
             twist = odom.twist.twist
             stable = (len(h) == 3 and stamp - h[0][0] >= 0.6 and o.pose_xy is not None and o.map_yaw is not None
                       and math.hypot(twist.linear.x, twist.linear.y) < rx.SETTLE_LINEAR
@@ -235,10 +272,12 @@ class ManualPoses:
                                     now - stamp, variance, stable)
         return live_scenario(self.io.grid, estimates), estimates
 
-    def wait(self, *, confirm=None, dry_run=False):
+    def wait(self, *, confirm=None, dry_run=False, hardware=False):
         """Return a stable snapshot, requiring explicit consent for a planned task."""
         action = "close the dry run without motion" if dry_run else "execute"
         prompt = f"READY. Verify scans and poses in RViz. Press Enter to {action}, or type a robot letter to reset."
+        if hardware:
+            prompt = "READY. Verify both poses, scans, paths and clear arena. Type GO then Enter to move, A/B to reset, Ctrl+C to stop."
         last_status, last_check = None, 0
         confirmed_at = None
         while self.io.rclpy.ok():
@@ -265,7 +304,7 @@ class ManualPoses:
                 scenario, estimates = self.snapshot()
                 if confirm is None or scenario.starts != confirm.starts:
                     return scenario, estimates  # the caller replans if the cells changed
-                if key == "" and last_status == prompt:
+                if key == ("GO" if hardware else "") and last_status == prompt:
                     confirmed_at = self.io.now() + CLOCK_SKEW_S
                 if confirmed_at is not None:
                     if all(h[-1][0] > confirmed_at for h in self.history.values()):
@@ -321,21 +360,34 @@ def prepare_preview(grid, scenario, method):
 
 
 def run_manual(names, method, out, start_nav, *, sensor_only=False, dry_run=False, real_names=None,
-               map_name="custom"):
+               map_name="custom", hardware_dqn=False):
     """Gazebo still supplies safety/benchmark truth. Never use it for the swap plan."""
-    if map_name != "custom" and not dry_run:
+    if hardware_dqn:
+        if dry_run or method != "dqn" or not real_names or len(names) != 2 or map_name not in MAPS:
+            raise ValueError("Hardware motion requires a two-robot DQN swap on a supported map")
+        sensor_only = True
+    elif map_name != "custom" and not dry_run:
         raise ValueError("Official map supports localisation and preview only")
     grid = planning_grid(map_name)
     sensor_only = sensor_only or dry_run
-    io = rx.RosIO(grid, names, sensor_only=sensor_only, dry_run=dry_run,
-                  audit_truth=not dry_run, real_names=real_names)
+    if hardware_dqn:
+        from marl_swap.real_dqn import HardwareIO
+        io = HardwareIO(grid, names, real_names)
+    else:
+        io = rx.RosIO(grid, names, sensor_only=sensor_only, dry_run=dry_run,
+                      audit_truth=not dry_run, real_names=real_names)
     try:
         poses = ManualPoses(io)
+        if hardware_dqn:
+            io.check_idle()
+            start_nav()
+            io.connect(poses)
         print("RViz: use 2D Pose Estimate in order " + " -> ".join(names) +
               ". To correct a pose, type its letter and Enter here, then drag again.", flush=True)
         scenario, _ = poses.wait()
         if not dry_run:
-            start_nav()
+            if not hardware_dqn:
+                start_nav()
             io.wait_ready()
             scenario, _ = poses.wait()
         while True:
@@ -351,8 +403,10 @@ def run_manual(names, method, out, start_nav, *, sensor_only=False, dry_run=Fals
             publish_preview(io, preview)
             (out / "preview.json").write_text(json.dumps(preview, indent=2))
             print(f"{method} preview: {out / 'preview.json'}", flush=True)
+            if hardware_dqn and not preview["prediction"]["success"]:
+                raise RuntimeError("DQN prediction failed. No motion.")
             planned = scenario
-            scenario, measured = poses.wait(confirm=planned, dry_run=dry_run)
+            scenario, measured = poses.wait(confirm=planned, dry_run=dry_run, hardware=hardware_dqn)
             if scenario is not None and scenario.starts == planned.starts:
                 break
             publish_preview(io, None)
@@ -361,17 +415,22 @@ def run_manual(names, method, out, start_nav, *, sensor_only=False, dry_run=Fals
             print("Replanning before confirmation.", flush=True)
         (out / "live_scenario.json").write_text(json.dumps({"map_name": map_name, "scenario": scenario.to_dict()}, indent=2))
         poses.enabled = False
-        poses.timer.cancel()
+        if not hardware_dqn:
+            poses.timer.cancel()
         if dry_run:
             publish_preview(io, None)
             print("Dry run complete. Navigation was not started. No motion commands sent.", flush=True)
             return 0
         log = rx.EventLog()
-        log.meta.update(method=method, scenario=scenario.id, platform="gazebo", variant="no_delay",
+        log.meta.update(method=method, scenario=scenario.id, platform="real" if hardware_dqn else "gazebo", variant="no_delay",
                         manual_localisation=True, sensor_only=sensor_only, map_sha256=grid.meta.map_sha256, spec_version=rx.SPEC_VERSION,
                         git_commit=rx._git_commit(), t_step_s=rx.T_STEP_S, starts=scenario.starts, goals=scenario.goals,
                         initial_tf={n: [*p.xy, p.yaw] for n, p in measured.items()})
-        controller = rx.Controller(grid, scenario, dispatch, use_delays=False, log=log, sensor_only=sensor_only)
+        controller = rx.Controller(grid, scenario, dispatch, use_delays=False, log=log, sensor_only=sensor_only,
+                                   walls=[] if map_name == "official" else None)
+        if hardware_dqn:
+            log.meta.update(namespaces=real_names, map_name=map_name)
+            dispatch.strict_barrier = True
         io.run(controller)
         result = rx.write_result(log, info, controller, out / "result.json")
         publish_preview(io, None)

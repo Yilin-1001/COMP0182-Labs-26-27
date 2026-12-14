@@ -1,4 +1,4 @@
-"""Hardware localisation and policy preview on the Lab 8 arena. No motion interfaces."""
+"""Hardware localisation and policy preview on the Lab 8 arena. Motion requires explicit DQN opt-in and local confirmation."""
 from __future__ import annotations
 
 import argparse
@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import time
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -24,7 +25,9 @@ def options(argv=None):
     parser.add_argument("--out-dir", type=Path, default=Path(time.strftime("results/challenge2/real_%Y%m%d_%H%M%S")))
     parser.add_argument("--check-config", action="store_true", help="print planned launch arguments offline and exit")
     parser.add_argument("--method", choices=("cbs_adg", "rule", "rule_detour", "dqn"), default="cbs_adg")
-    parser.add_argument("--dry-run", action="store_true", help="localisation and preview only (always enabled)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="localisation and preview only (default)")
+    mode.add_argument("--execute-dqn", action="store_true", help="supervised two-robot DQN on the selected map")
     parser.add_argument("--localhost-only", action="store_true", help="for isolated tests with local sensor publishers")
     args = parser.parse_args(argv)
     if args.map not in MAPS:
@@ -34,6 +37,9 @@ def options(argv=None):
     if (len(args.robots) not in (2, 3) or len(set(args.robots)) != len(args.robots)
             or any(not re.fullmatch(r"tb_[A-Za-z0-9_]+", n) for n in args.robots)):
         parser.error("provide two or three distinct tb_ namespaces")
+    if args.execute_dqn and (args.method != "dqn"
+                             or len(args.robots) != 2 or args.localhost_only):
+        parser.error("--execute-dqn requires two robots and --method dqn on hardware")
     return args
 
 
@@ -76,11 +82,14 @@ def main(argv=None):
     names = dict(zip("ABC", args.robots))
     stages = {stage: launch_args(args, stage) for stage in ("localise", "rviz")}
     grid = planning_grid(args.map)
-    print(json.dumps(dict(names=names, domain=args.domain, method=args.method, dry_run=True,
+    print(json.dumps(dict(names=names, domain=args.domain, method=args.method, dry_run=not args.execute_dqn,
                           map=args.map, grid=grid.report(), commands=stages), indent=2), flush=True)
     if args.check_config:
         return 0
     mode = os.environ.get("MAS_NETWORK")
+    if args.execute_dqn and (not sys.stdin.isatty() or mode != "zenoh"
+                             or os.environ.get("RMW_IMPLEMENTATION") != "rmw_zenoh_cpp"):
+        raise RuntimeError("Use an interactive terminal with network/env_zenoh.sh")
     if mode and not args.localhost_only:
         if mode == "sim" or str(args.domain) != os.environ.get("ROS_DOMAIN_ID"):
             raise RuntimeError("Source the matching hardware profile and use its domain")
@@ -111,7 +120,25 @@ def main(argv=None):
                     time.sleep(0.25)
                 else:
                     raise RuntimeError(f"Localisation failed to start. See {log}")
-        return run_manual(list(names), args.method, out, start_nav=None, dry_run=True,
+        def start_controllers():
+            for ns in args.robots:
+                log = out / f"{ns}_nav.log"
+                cmd = ["ros2", "launch", str(LAB8/"launch/navigate_robot.launch.py"),
+                       f"robot_name:={ns}", "hardware_dqn:=true",
+                       f"tuning_file:={LAB8}/config/nav_tuning_swap.yaml"]
+                with log.open("w") as stream:
+                    process = subprocess.Popen(cmd, start_new_session=True, stdout=stream, stderr=subprocess.STDOUT)
+                stack.callback(stop, process)
+                deadline = time.monotonic() + 45
+                while process.poll() is None and time.monotonic() < deadline:
+                    if ready("nav", log.read_text(errors="replace"), [ns]):
+                        break
+                    time.sleep(0.25)
+                else:
+                    raise RuntimeError(f"Controller startup failed. See {log}")
+
+        return run_manual(list(names), args.method, out, start_nav=start_controllers,
+                          dry_run=not args.execute_dqn, hardware_dqn=args.execute_dqn,
                           real_names=names, map_name=args.map)
 
 
