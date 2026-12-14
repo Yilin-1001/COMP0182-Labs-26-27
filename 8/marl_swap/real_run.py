@@ -16,6 +16,8 @@ from marl_swap.grid_builder import LAB8
 from marl_swap.manual_swap import run_manual
 from marl_swap.real_maps import MAPS, planning_grid
 
+AMCL_REAL = LAB8 / "config/amcl_real.yaml"
+
 
 def options(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -46,9 +48,12 @@ def options(argv=None):
 def launch_args(args, stage):
     if stage not in ("localise", "rviz"):
         raise ValueError("Hardware supports only localisation and RViz")
-    return ["ros2", "launch", str(LAB8/"launch/navigation.launch.py"), f"component:={stage}",
-            "use_sim_time:=false", "manual_localisation:=true", "camera:=false",
-            "robot_names:=" + ",".join(args.robots), f"map_file:={MAPS[args.map]}"]
+    cmd = ["ros2", "launch", str(LAB8/"launch/navigation.launch.py"), f"component:={stage}",
+           "use_sim_time:=false", "manual_localisation:=true", "camera:=false",
+           "robot_names:=" + ",".join(args.robots), f"map_file:={MAPS[args.map]}"]
+    if stage == "localise":
+        cmd.append(f"amcl_params_file:={AMCL_REAL}")
+    return cmd
 
 
 def check_graph(node, robots):

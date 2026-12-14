@@ -108,3 +108,12 @@ def test_validate_uses_running_limits_and_fresh_feedback():
     with pytest.raises(RuntimeError, match="stale scan"):
         io.validate(True)
 
+
+def test_hardware_localise_uses_real_amcl_overrides():
+    import yaml
+    from marl_swap.real_run import AMCL_REAL, launch_args
+    args = options(BASE)
+    assert f"amcl_params_file:={AMCL_REAL}" in launch_args(args, "localise")
+    assert not any("amcl_params_file" in a for a in launch_args(args, "rviz"))
+    params = yaml.safe_load(AMCL_REAL.read_text())["/**"]["ros__parameters"]
+    assert params["sigma_hit"] == 0.08 and params["z_hit"] + params["z_rand"] == pytest.approx(1.)

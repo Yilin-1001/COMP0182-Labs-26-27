@@ -1,0 +1,21 @@
+# AMCL overrides for the real TurtleBots (run_real_dqn.sh / marl_swap.real_run, localise stage).
+# Applied after config/static/amcl.yaml and config/amcl_tuning.yaml. Gazebo keeps amcl_swap.yaml.
+#
+# With Nav2's defaults the particle cloud settled at a 5-7 cm sigma even when stationary, and
+# while driving along a corridor its along-track sigma passed the 5 cm start gate within seconds
+# (real_20261214_141019: tb_116 sigma y 5.33 cm, sigma x 1.5 cm).
+/**:
+  ros__parameters:
+    # Nav2 default 0.2 m barely separates 5 cm errors. Gazebo used 0.05 m (amcl_swap.yaml); the
+    # real LDS (several cm of range noise past 0.5 m) and a drawn map need a wider likelihood.
+    sigma_hit: 0.08
+    # Default 0.5/0.5 flattens the sensor model. Keep some random weight for the other robot and
+    # people in the arena, which are not on the map.
+    z_hit: 0.8
+    z_rand: 0.2
+    # Odometry noise. alpha1 (rotation from rotation) stays at the 0.2 default because in-place
+    # turns slip; translation is reliable on the arena floor over 5 cm updates.
+    alpha1: 0.2
+    alpha2: 0.1
+    alpha3: 0.1
+    alpha4: 0.1
