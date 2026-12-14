@@ -1,0 +1,11 @@
+{
+  "scenario": {
+    "id": "swap2",
+    "subset": "pair",
+    "seed": 0,
+    "starts": {"A": [8, 17], "B": [8, 5]},
+    "goals": {"A": [8, 5], "B": [8, 17]},
+    "yaw_deg": {"A": 270, "B": 90},
+    "delays": []
+  }
+}

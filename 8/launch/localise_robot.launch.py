@@ -1,4 +1,4 @@
-"""Localise one simulated TurtleBot on the shared arena map."""
+"""Localise one TurtleBot on the shared arena map."""
 
 import math
 import re
@@ -16,9 +16,16 @@ def localise_robot(context):
     name = LaunchConfiguration("robot_name").perform(context)
     if not re.fullmatch(r"tb_[A-Za-z0-9_]+", name):
         raise ValueError("Use a robot name such as tb_ada")
-    x, y, yaw = (float(LaunchConfiguration(key).perform(context)) for key in ("x", "y", "yaw"))
-    if not all(math.isfinite(value) for value in (x, y, yaw)):
-        raise ValueError("Give finite map coordinates for x, y and yaw")
+    manual = LaunchConfiguration("manual_localisation").perform(context) == "true"
+    use_sim_time = LaunchConfiguration("use_sim_time").perform(context) == "true"
+    if not use_sim_time and not manual:
+        raise ValueError("Hardware localisation requires manual initialisation")
+    initial = {"set_initial_pose": False, "always_reset_initial_pose": True}
+    if not manual:
+        x, y, yaw = (float(LaunchConfiguration(key).perform(context)) for key in ("x", "y", "yaw"))
+        if not all(math.isfinite(value) for value in (x, y, yaw)):
+            raise ValueError("Give finite map coordinates for x, y and yaw")
+        initial = {"set_initial_pose": True, "initial_pose.x": x, "initial_pose.y": y, "initial_pose.yaw": yaw}
 
     config = Path(__file__).resolve().parents[1] / "config"
     helpers = run_path(str(Path(__file__).with_name("amcl.launch.py")))
@@ -43,17 +50,14 @@ def localise_robot(context):
                 str(config / "static/amcl.yaml"),
                 tuning,
                 {
-                    "use_sim_time": True,
+                    "use_sim_time": use_sim_time,
                     "base_frame_id": f"{name}/base_footprint",
                     "odom_frame_id": f"{name}/odom",
                     "scan_topic": "scan",
                     "map_topic": "/map",
-                    "set_initial_pose": True,
-                    "initial_pose.x": x,
-                    "initial_pose.y": y,
-                    "initial_pose.yaw": yaw,
                 },
-                *overrides,
+                # Preserve automatic YAML overrides. Manual mode must always wait for RViz.
+                *([*overrides, initial] if manual else [initial, *overrides]),
             ],
             output="screen",
             on_exit=helpers["_stop_session"],
@@ -64,7 +68,7 @@ def localise_robot(context):
             name="lifecycle_manager_localisation",
             namespace=name,
             parameters=[{
-                "use_sim_time": True,
+                "use_sim_time": use_sim_time,
                 "autostart": True,
                 "node_names": ["amcl"],
                 "bond_timeout": 0.0,
@@ -79,9 +83,11 @@ def localise_robot(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("robot_name", description="Robot namespace, e.g. tb_ada"),
-        DeclareLaunchArgument("x", description="Initial map x in metres"),
-        DeclareLaunchArgument("y", description="Initial map y in metres"),
-        DeclareLaunchArgument("yaw", description="Initial map heading in radians"),
+        DeclareLaunchArgument("use_sim_time", default_value="true", choices=["true", "false"]),
+        DeclareLaunchArgument("manual_localisation", default_value="false", choices=["true", "false"]),
+        DeclareLaunchArgument("x", default_value="", description="Initial map x in metres"),
+        DeclareLaunchArgument("y", default_value="", description="Initial map y in metres"),
+        DeclareLaunchArgument("yaw", default_value="", description="Initial map heading in radians"),
         DeclareLaunchArgument("amcl_params_file", default_value="",
                               description="Nav2 AMCL parameters applied after amcl_tuning.yaml"),
         OpaqueFunction(function=localise_robot),

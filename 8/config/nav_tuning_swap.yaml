@@ -56,6 +56,8 @@ path_lookahead_m: 0.25
 
 # allowed position error at the goal in metres
 goal_position_tolerance_m: 0.03
+# The F1 row-5 waypoint shifts 4 cm south within the 6 cm arrival radius.
+f1_goal_tolerance_m: 0.02
 
 # allowed heading error at the goal in radians
 goal_heading_tolerance_rad: 3.14

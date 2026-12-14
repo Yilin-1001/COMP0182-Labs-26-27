@@ -29,6 +29,12 @@ def scope_parameters(context, name):
     """Put the Nav2 parameters under the names of this robot's nodes."""
     template = (Path(__file__).resolve().parents[1] / "config/static/nav2.yaml").read_text(encoding="utf-8")
     parameters = yaml.safe_load(perform_substitutions(context, parse_substitution(template)))
+    # Challenge 2 only. Preserve the regular checker outside the narrow F1 row.
+    if "f1_goal_tolerance_m" in context.launch_configurations:
+        controller = parameters["controller_server"]["ros__parameters"]
+        controller["goal_checker_plugins"].append("f1_goal_checker")
+        controller["f1_goal_checker"] = dict(controller["goal_checker"],
+            xy_goal_tolerance=float(context.launch_configurations["f1_goal_tolerance_m"]))
     directory = TemporaryDirectory(prefix=f"{name}_nav_")
     path = Path(directory.name) / "nav2.yaml"
     path.write_text(yaml.safe_dump({name: parameters}), encoding="utf-8")

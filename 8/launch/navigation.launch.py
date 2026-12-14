@@ -55,15 +55,15 @@ def include(path, **arguments):
 
 
 def robot_launches(filename, robots, *, with_pose=True, stagger_s=0.0, **arguments):
-    """Launch one instance per namespace. Spawning and AMCL also need the pose.
+    """Launch one instance per namespace. Only spawning and auto-seeded AMCL need the pose.
 
     stagger_s > 0 starts each robot that many seconds after the previous one, so that
     their lifecycle bringups do not all run through DDS discovery at the same moment.
     """
     launch_file = Path(__file__).with_name(filename)
     actions = []
-    for index, (name, (x, y, yaw)) in enumerate(robots.items()):
-        pose = {"x": str(x), "y": str(y), "yaw": str(yaw)} if with_pose else {}
+    for index, (name, coords) in enumerate(robots.items()):
+        pose = dict(zip(("x", "y", "yaw"), map(str, coords))) if with_pose else {}
         robot = GroupAction(actions=[include(launch_file, robot_name=name, **pose, **arguments)])
         actions.append(TimerAction(period=index * stagger_s, actions=[robot]) if index and stagger_s else robot)
     return actions
@@ -84,7 +84,7 @@ def simulation(lab_dir, robots, world_file=""):
     ]
 
 
-def localisation(robots, map_file, stagger_s=0.0, amcl_params_file=""):
+def localisation(robots, map_file, stagger_s=0.0, amcl_params_file="", manual=False, use_sim_time=True):
     """Publish the arena map once and localise each robot against it."""
     stop_session = run_path(str(Path(__file__).with_name("amcl.launch.py")))["_stop_session"]
     return [
@@ -93,7 +93,7 @@ def localisation(robots, map_file, stagger_s=0.0, amcl_params_file=""):
             executable="map_server",
             name="map_server",
             parameters=[{
-                "use_sim_time": True,
+                "use_sim_time": use_sim_time,
                 "yaml_filename": map_file,
                 "frame_id": "map",
             }],
@@ -105,7 +105,7 @@ def localisation(robots, map_file, stagger_s=0.0, amcl_params_file=""):
             executable="lifecycle_manager",
             name="lifecycle_manager_map",
             parameters=[{
-                "use_sim_time": True,
+                "use_sim_time": use_sim_time,
                 "autostart": True,
                 "node_names": ["map_server"],
                 "bond_timeout": 0.0,
@@ -115,16 +115,17 @@ def localisation(robots, map_file, stagger_s=0.0, amcl_params_file=""):
             on_exit=stop_session,
         ),
         *robot_launches("localise_robot.launch.py", robots, stagger_s=stagger_s,
-                        amcl_params_file=amcl_params_file),
+                        with_pose=not manual, manual_localisation=str(manual).lower(),
+                        amcl_params_file=amcl_params_file, use_sim_time=str(use_sim_time).lower()),
     ]
 
 
-def visualisation(lab_dir, names, directory, camera, use_sim_time):
+def visualisation(lab_dir, names, directory, camera, use_sim_time, manual=False):
     from sim_configuration import rviz_configuration
 
     rviz = directory / "lab8.rviz"
     rviz.write_text(
-        yaml.safe_dump(rviz_configuration(lab_dir, names, camera)),
+        yaml.safe_dump(rviz_configuration(lab_dir, names, camera, manual=manual)),
         encoding="utf-8",
     )
     return [
@@ -149,7 +150,18 @@ def launch_component(context):
     if not (math.isfinite(stagger_s) and stagger_s >= 0):
         raise ValueError("robot_stagger_s must be a finite number of seconds >= 0")
     robots_file = LaunchConfiguration("robots_file").perform(context)
-    if robots_file:
+    manual = LaunchConfiguration("manual_localisation").perform(context) == "true"
+    use_sim_time = LaunchConfiguration("use_sim_time").perform(context) == "true"
+    hardware = LaunchConfiguration("robot_names").perform(context)
+    if hardware:
+        names = hardware.split(",")
+        if (component not in ("localise", "rviz") or robots_file or use_sim_time or not manual
+                or len(names) not in (2, 3) or len(set(names)) != len(names)
+                or any(not re.fullmatch(r"tb_[A-Za-z0-9_]+", n) for n in names)):
+            raise ValueError("Hardware requires 2 or 3 distinct tb_ names, manual localisation and wall time")
+        robots = dict.fromkeys(names)
+        labels = dict(zip("ABC", names))
+    elif robots_file:
         robots = robot_poses(robots_file)
         labels = {name: name for name in robots}
     else:
@@ -164,7 +176,7 @@ def launch_component(context):
         actions = simulation(lab_dir, robots, LaunchConfiguration("world_file").perform(context))
     elif component == "localise":
         actions = localisation(robots, LaunchConfiguration("map_file").perform(context), stagger_s,
-                               LaunchConfiguration("amcl_params_file").perform(context))
+                               LaunchConfiguration("amcl_params_file").perform(context), manual, use_sim_time)
     elif component == "nav":
         actions = robot_launches(
             "navigate_robot.launch.py", robots, with_pose=False, stagger_s=stagger_s,
@@ -172,8 +184,7 @@ def launch_component(context):
         )
     elif component == "rviz":
         camera = LaunchConfiguration("camera").perform(context) == "true"
-        use_sim_time = LaunchConfiguration("use_sim_time").perform(context) == "true"
-        actions = visualisation(lab_dir, labels, directory, camera, use_sim_time)
+        actions = visualisation(lab_dir, labels, directory, camera, use_sim_time, manual)
     else:
         raise ValueError(f"Unknown launch component: {component}")
     return [
@@ -190,6 +201,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "map_file", default_value=str(Path(__file__).resolve().parents[1] / "maps/arena.yaml")
             ),
+            DeclareLaunchArgument("robot_names", default_value="", description="Hardware namespaces in A,B,C order"),
             DeclareLaunchArgument(
                 "robots_file", default_value="", description="Simulation robot poses in YAML"
             ),
@@ -201,6 +213,7 @@ def generate_launch_description():
                 "amcl_params_file", default_value="",
                 description="Nav2 AMCL parameters applied after config/amcl_tuning.yaml",
             ),
+            DeclareLaunchArgument("manual_localisation", default_value="false", choices=["true", "false"]),
             DeclareLaunchArgument(
                 "robot_stagger_s", default_value="0",
                 description="Seconds between robots when starting localise and nav (0: all at once)",

@@ -240,3 +240,109 @@ def test_adg_holds_are_logged_once_with_the_robots_waited_for():
     c = drive(rx.Controller(g, scenario, dispatch), KinematicWorld(g, scenario))
     holds = [e for e in c.log.of_type("defer") if e["data"].get("by") == "adg"]
     assert holds and all(e["data"]["leaders"] and e["robot"] not in e["data"]["leaders"] for e in holds)
+
+
+def test_f1_navigation_leaves_turning_room_without_moving_grid_goals():
+    g = grid()
+    for cell in g.cells:
+        centre = g.to_map(g.center(cell))
+        point = rx.nav_waypoint(g, cell)
+        if cell in g.rooms["F1"] and cell[1] == 5:
+            # The north wall is y=0.70. Allow a 15.24 cm turning circle,
+            # 4 cm localisation error and at least 2 cm spare.
+            assert 0.70 - point[1] >= 0.1524 + 0.04 + 0.02
+            assert rx.goal_checker(g, cell) == "f1_goal_checker"
+            assert math.dist(point, centre) + 0.02 <= rx.ARRIVAL_RADIUS_M + 1e-9
+            assert g.cell_of(g.from_map(point)) == cell
+        else:
+            assert point == centre
+            assert rx.goal_checker(g, cell) == "goal_checker"
+
+
+def test_rule_detour_escapes_h_cycle_without_changing_rule():
+    g = grid()
+    scenario, _ = rx.load_scenario(DATA_DIR / "scenario_h.json")
+    dispatch, _ = rx.make_dispatch(g, scenario, "rule_detour")
+    c = drive(rx.Controller(g, scenario, dispatch, walls=[]), KinematicWorld(g, scenario))
+    m = c.metrics()
+    assert m["success"] and m["delays_fired"] == 1, m
+    assert m["min_sep_m"] >= 0.34 and m["detours"] >= 1
+    baseline, _ = rx.make_dispatch(g, scenario, "rule")
+    assert baseline.method == "rule" and baseline.method != dispatch.method
+
+
+def test_gazebo_cbs_records_200k_expansion_budget():
+    g = grid()
+    _, info = rx.make_dispatch(g, _scenario(*CASE), "cbs_adg")
+    assert info["max_expansions"] == 200_000
+
+
+def test_settled_goal_is_checked_against_gazebo_truth():
+    g = grid()
+    scenario = _scenario(CASE[0], CASE[0])
+    dispatch, _ = rx.make_dispatch(g, scenario, "cbs_adg")
+    c = rx.Controller(g, scenario, dispatch, walls=[])
+    obs = KinematicWorld(g, scenario).observe()
+    x, y = obs["A"].truth_xy
+    obs["A"].truth_xy = (x + 0.08, y)
+    c.step(1.0, obs)
+    c.step(2.1, obs)
+    assert c.done and c.failure == "goal_mismatch"
+
+
+def test_shifted_paths_preserve_nominal_and_parallel_clearance():
+    from marl_swap.geometry import segment_segment_distance, sync_min_distance
+
+    g = grid()
+    centre = {c: g.to_map(g.center(c)) for c in g.cells}
+    point = {c: rx.nav_waypoint(g, c) for c in g.cells}
+    edges = [(a, b) for a in g.cells for b in [a, *g.neighbours(a)]]
+    walls = rx.load_walls()
+    for a, b in edges:
+        if point[a] == centre[a] and point[b] == centre[b]:
+            continue
+        for wall in walls:
+            for p, q in zip(wall, wall[1:] + wall[:1]):
+                assert segment_segment_distance(point[a], point[b], p, q) >= g.meta.r_wall
+        for c, d in edges:
+            for distance in (sync_min_distance, segment_segment_distance):
+                if distance(centre[a], centre[b], centre[c], centre[d]) >= g.meta.min_sep:
+                    assert distance(point[a], point[b], point[c], point[d]) >= g.meta.min_sep
+
+
+@pytest.mark.parametrize("off_target", [False, True])
+def test_startup_tf_gap_does_not_drop_once_only_nav_results(off_target):
+    g = grid()
+    scenario, ref = rx.load_scenario(DATA_DIR / "scenario_h.json")
+    dispatch, _ = rx.make_dispatch(g, scenario, "follow", ref["paths"])
+    c = rx.Controller(g, scenario, dispatch, walls=[])
+    world = KinematicWorld(g, scenario)
+    world.apply(c.step(0, world.observe()))
+    world.advance(1.1)
+    stale = world.observe()
+    assert all(o.nav == "succeeded" for o in stale.values())
+    stale["A"].pose_age = 1.2
+    assert not c.step(1.1, stale)
+    assert all(r.moves == 0 for r in c.robot.values())
+    fresh = world.observe()
+    assert all(o.nav is None for o in fresh.values())
+    if off_target:
+        fresh["A"].pose_xy = g.to_map(g.center(scenario.starts["A"]))
+    commands = c.step(2, fresh)
+    assert c.robot["B"].moves == c.robot["C"].moves == 1
+    assert c.robot["A"].moves == (0 if off_target else 1)
+    assert [cmd.robot for cmd in commands if cmd.kind == "follow"] == (["A"] if off_target else [])
+    assert not c.step(2.1, fresh) and not c.done
+
+
+def test_two_robot_swap_uses_only_the_pair_with_frozen_dqn():
+    g = grid()
+    scenario, _ = rx.load_scenario(DATA_DIR / "scenario_swap2.json")
+    assert scenario.goals == {"A": scenario.starts["B"], "B": scenario.starts["A"]}
+    robots = rx.spawn_yaml(g, scenario)
+    assert robots.count("robot_name:") == 2 and "tb_lab8_c" not in robots
+    dispatch, _ = rx.make_dispatch(g, scenario, "dqn")
+    c = drive(rx.Controller(g, scenario, dispatch), KinematicWorld(g, scenario))
+    assert c.metrics()["success"], c.metrics()
+    assert set(c.robot) == {"A", "B"}
+    assert all(len(row) == 11 for row in c.trace)

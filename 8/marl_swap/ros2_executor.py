@@ -1,14 +1,14 @@
-"""ROS 2 executor: drives the three Nav2 robots through ExecutorCore (SPEC §6, PLAN step 6).
+"""ROS 2 executor: drives the scenario’s Nav2 robots through ExecutorCore (SPEC §6, PLAN step 6).
 
     python3 -m marl_swap.ros2_executor spawn-file --scenario marl_swap/data/scenario_h.json \
         --out /tmp/robots.yaml                    # spawn poses for make sim/localise ROBOTS=...
     python3 -m marl_swap.ros2_executor run --scenario marl_swap/data/scenario_h.json \
-        --method cbs_adg|follow|rule [--no-delays] --out results/challenge2/gazebo/<run>.json
+        --method cbs_adg|follow|rule|rule_detour|dqn [--no-delays] --out results/challenge2/gazebo/<run>.json
 
 `--scenario` takes scenario_h.json or a subset file with `--id`. Methods: cbs_adg (CBS plan
 dispatched through the ADG), follow (fixed requests: each idle robot asks for its next
 planned move on its own, the executor alone keeps them apart; SPEC §3.3 executor test),
-rule (the online rule policy).
+dqn (DQN + VDN), rule (the online rule policy), rule_detour (opt-in recovery from repeated joint cells).
 
 The Controller makes every decision from plain observations and is tested offline with a
 kinematic stand-in (tests/test_ros2_executor.py); RosIO only moves data between ROS and
@@ -21,8 +21,11 @@ import argparse
 import itertools
 import json
 import math
+import os
+import sys
 import time
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from marl_swap.adg import Adg, plan_moves
@@ -36,10 +39,12 @@ from marl_swap.runner import SPEC_VERSION, _git_commit, _nominal
 from marl_swap.validity import plan_violation, valid_joint_actions
 
 ROBOTS = {"A": "tb_lab8_a", "B": "tb_lab8_b", "C": "tb_lab8_c"}
+METHODS = ("cbs_adg", "follow", "rule", "rule_detour", "dqn")
 ARENA_JSON = LAB8.parent / "7" / "config" / "static" / "arena_real.json"
 LOOP_HZ = 20.0
 T_STEP_S = 4.3                     # SPEC §6.5, G6 calibration
 TF_STALE_S, ODOM_STALE_S = 1.0, 0.5
+CLOCK_SKEW_S = 0.11  # Gazebo /clock can lag stamped feedback by one 10 Hz tick.
 STARTUP_GRACE_S = 5.0
 ARRIVAL_RADIUS_M = 0.06            # SPEC §6.3 item 2
 ESTOP_M = 0.3048                   # two controller circumcircles touching
@@ -57,6 +62,20 @@ NO_PROGRESS_S = 60.0
 CM_SLOWDOWN_MPS = 0.005
 TRACE_PERIOD_S = 0.2
 BODY = ((0.038, 0.089), (0.038, -0.089), (-0.102, -0.089), (-0.102, 0.089))   # SPEC §2.4
+
+
+def goal_checker(grid: ArenaGrid, cell: Cell) -> str:
+    return "f1_goal_checker" if cell[1] == 5 and cell in grid.rooms.get("F1", ()) else "goal_checker"
+
+
+def nav_waypoint(grid: ArenaGrid, cell: Cell) -> tuple[float, float]:
+    """FollowPath waypoint in map coordinates; arrivals still use the original centre."""
+    x, y = grid.center(cell)
+    if goal_checker(grid, cell) == "f1_goal_checker":
+        # F1 north wall: 17.5 cm from row 5. Move the approach and turn
+        # together, leaving 2 cm Nav2 tolerance inside the 6 cm arrival radius.
+        y -= 0.04
+    return grid.to_map((x, y))
 
 
 def delay_percent(progress: float, delta_k: int, cell_m: float = 0.15) -> float:
@@ -111,6 +130,7 @@ class Observation:
     angular: float = 0.0
     nav: str | None = None                   # result of the latest FollowPath goal, reported once
     cm_active: bool = False                  # collision monitor output below its input
+    map_yaw: float | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +147,7 @@ class AdgDispatch:
     method = "cbs_adg"
 
     def __init__(self, grid: ArenaGrid, paths: dict[str, list[Cell]]):
+        self.paths = paths
         self.adg = Adg.from_paths(grid, paths)
         self.done, self.running, self.pending, self.held = set(), {}, {}, set()
 
@@ -223,7 +244,7 @@ class OnlineDispatch:
             return []
         valid = valid_joint_actions(self.grid, states, sweep_sep=ctrl.core.measured_sep)
         started = time.perf_counter()
-        joint = self.policy.decide(self.grid, states, valid)
+        joint = self.choose(states, valid)
         self.decision_ms.append((time.perf_counter() - started) * 1000)
         preferred = getattr(self.policy, "preferred_unmasked", None)
         if preferred is not None and preferred(self.grid, states) not in valid:
@@ -239,6 +260,9 @@ class OnlineDispatch:
             self.retry_at = ctrl.elapsed + T_STEP_S
         return [batch] if batch else []
 
+    def choose(self, states, valid):
+        return self.policy.decide(self.grid, states, valid)
+
     def submitted(self, ctrl: Controller, batch, accepted: bool, reason: str | None) -> None:
         if not accepted:
             raise RuntimeError(f"online policy chose outside A_valid: {reason}")
@@ -248,6 +272,57 @@ class OnlineDispatch:
 
     def arrived(self, name: str) -> None:
         pass
+
+
+class DetourDispatch(OnlineDispatch):
+    """On a repeated stationary configuration, look for a short way out of the cycle."""
+
+    def __init__(self, grid: ArenaGrid):
+        super().__init__(grid, RulePolicy(), "rule_detour")
+        self.visited = set()
+        self.route = deque()
+        self.detours = 0
+
+    def _barrier(self, ctrl):
+        waiting = super()._barrier(ctrl)
+        # A detour is a sequence of joint steps. Finish each before starting the next.
+        return waiting or bool(self.route and self.pending)
+
+    def choose(self, states, valid):
+        if all(r.status is Status.IDLE for r in states.values()):
+            cells = tuple(r.cell for r in states.values())
+            if not self.route and cells in self.visited and any(r.cell != r.goal for r in states.values()):
+                self.route.extend(self._escape(states, cells))
+                if self.route:
+                    self.detours += 1
+            self.visited.add(cells)
+            if self.route and self.route[0] in valid:
+                return self.route.popleft()
+        self.route.clear()
+        return super().choose(states, valid)
+
+    def _escape(self, states, root):
+        """Breadth-first search until total goal distance decreases. Keep home robots still."""
+        def cost(cells):
+            return sum(self.grid.dist(c, r.goal) for c, r in zip(cells, states.values()))
+
+        initial = cost(root)
+        queue, seen = deque([(root, [])]), {root}
+        while queue:
+            cells, path = queue.popleft()
+            current = {n: replace(r, cell=c, status=Status.PARKED if c == r.goal else Status.IDLE)
+                       for (n, r), c in zip(states.items(), cells)}
+            for step in valid_joint_actions(self.grid, current):
+                nxt = tuple(step[n].apply(r.cell) for n, r in current.items())
+                if nxt in seen:
+                    continue
+                if cost(nxt) < initial:
+                    return path + [step]
+                seen.add(nxt)
+                if len(seen) >= 500:  # local recovery only, bound work in the ROS control loop
+                    return []
+                queue.append((nxt, path + [step]))
+        return []
 
 
 @dataclass
@@ -274,19 +349,23 @@ class Controller:
     """All execution decisions (SPEC §6.3-§6.6). step() takes observations, returns commands."""
 
     def __init__(self, grid: ArenaGrid, scenario: Scenario, dispatch, use_delays: bool = True,
-                 walls: list | None = None, log: EventLog | None = None):
+                 walls: list | None = None, log: EventLog | None = None, *, sensor_only=False):
+        self.sensor_only = sensor_only
+        self.min_estimated_sep = math.inf
+        self.truth_goals_ok = None
+        self.audit_complete = True
         self.grid, self.scenario, self.dispatch = grid, scenario, dispatch
         self.walls = load_walls() if walls is None else walls
         self.log = log or EventLog()
         self.t0: float | None = None
         self.elapsed = 0.0
         robots = {n: RobotState(n, tuple(scenario.starts[n]), tuple(scenario.goals[n]),
-                                pose_xy=grid.center(scenario.starts[n])) for n in ROBOTS}
+                                pose_xy=grid.center(scenario.starts[n])) for n in scenario.starts}
         self.core = ExecutorCore(grid, robots, self.log, clock=lambda: round(self.elapsed, 3),
                                  margin_m=LOCALISATION_MARGIN_M)
         self.delays = [_Delay(d) for d in scenario.delays] if use_delays else []
-        self.robot = {n: _Robot() for n in ROBOTS}
-        for n in ROBOTS:                     # already home: arrived at t = 0, as in 2D
+        self.robot = {n: _Robot() for n in scenario.starts}
+        for n in self.robot:                     # already home: arrived at t = 0, as in 2D
             if tuple(scenario.starts[n]) == tuple(scenario.goals[n]):
                 self.robot[n].arrival = 0.0
         self.done, self.failure = False, None
@@ -297,36 +376,53 @@ class Controller:
         self._last_progress, self._signature = 0.0, None
         self.trace: list[list] = []          # every TRACE_PERIOD_S: t, then per robot true x y yaw, AMCL x y
         self._traced_at = -math.inf
+        self._pending_nav: dict[str, str] = {}
 
     # -------------------------------------------------------------- the loop
-    def step(self, now: float, obs: dict[str, Observation]) -> list[Command]:
+    def step(self, now: float, obs: dict[str, Observation], *, audit=None) -> list[Command]:
         if self.done:
             return []
         if self.t0 is None:
             self.t0 = now
         self.elapsed = now - self.t0
         commands: list[Command] = []
-        stale = [n for n, o in obs.items() if o.pose_xy is None or o.pose_age > TF_STALE_S or o.odom_age > ODOM_STALE_S]
-        if stale and self.elapsed > STARTUP_GRACE_S:
+        # Optional simulator guard. No truth samples are needed for sensor-mode decisions.
+        truth = (audit or {}) if self.sensor_only else obs
+        self.audit_complete &= all(n in truth and truth[n].truth_xy is not None for n in self.robot)
+        if self._monitor(truth):
+            return self._estop(f"Gazebo centre distance below {ESTOP_M} m")
+        if self.sensor_only and set(obs) != set(self.robot):
+            return self._estop("missing robot feedback")
+        stale = [n for n, o in obs.items() if not feedback_ok(o, self.sensor_only)]
+        if stale and (self.sensor_only or self.elapsed > STARTUP_GRACE_S):
             o = obs[stale[0]]
             return self._estop(f"stale feedback from {stale[0]}: tf {o.pose_age:.2f} s, odom {o.odom_age:.2f} s")
         if stale:
+            # RosIO reports each action result once. Keep it through the startup
+            # grace period, then confirm against fresh TF before releasing any edge.
+            self._pending_nav.update({n: o.nav for n, o in obs.items() if o.nav is not None})
             return []
+        if self.sensor_only:
+            for a, b in itertools.combinations(obs, 2):
+                distance = math.dist(obs[a].pose_xy, obs[b].pose_xy)
+                self.min_estimated_sep = min(self.min_estimated_sep, distance)
+                if distance < ESTOP_M + LOCALISATION_MARGIN_M:
+                    return self._estop(f"estimated separation {a}/{b}: {distance:.4f} m")
         if self.elapsed - self._traced_at >= TRACE_PERIOD_S:
             self._traced_at = self.elapsed
             row = [round(self.elapsed, 2)]
-            for n in ROBOTS:
-                o = obs[n]
-                row += ([round(v, 4) for v in (*o.truth_xy, o.truth_yaw)] if o.truth_xy else [None] * 3)
-                row += [round(v, 4) for v in o.pose_xy]
+            for n in self.robot:
+                t = truth.get(n)
+                row += ([round(v, 4) for v in (*t.truth_xy, t.truth_yaw)] if t and t.truth_xy else [None] * 3)
+                row += [round(v, 4) for v in obs[n].pose_xy]
             self.trace.append(row)
-        if self._monitor(obs):
-            return self._estop(f"centre distance below {ESTOP_M} m")
         for name, o in obs.items():
             self.core.update_pose(name, self.grid.from_map(o.pose_xy), now)
             self._collision_monitor(name, o.cm_active)
         commands += self._delays()
         for name, o in obs.items():
+            if name in self._pending_nav:
+                o = replace(o, nav=self._pending_nav.pop(name))
             commands += self._nav_result(name, o)
             if self.done:
                 return commands
@@ -338,6 +434,9 @@ class Controller:
             if result.accepted:
                 commands += [self._follow(n, batch[n]) for n in result.start_now]
         self._finish(obs)
+        if self.sensor_only and self.done and all(n in truth and truth[n].truth_xy for n in self.robot):
+            self.truth_goals_ok = all(self.grid.cell_of(self.grid.from_map(truth[n].truth_xy)) == goal
+                                      for n, goal in self.scenario.goals.items())
         return commands
 
     def _follow(self, name: str, move: Move) -> Command:
@@ -459,8 +558,19 @@ class Controller:
                 self._settled_since = self.elapsed
             if self.elapsed - self._settled_since >= SETTLE_S:
                 self.done = True
-                if self.violations or self.contacts:
+                if self.sensor_only:
+                    for n, o in obs.items():
+                        xy = self.grid.from_map(o.pose_xy)
+                        goal = states[n].goal
+                        if self.grid.cell_of(xy) != goal or math.dist(xy, self.grid.center(goal)) > ARRIVAL_RADIUS_M:
+                            self.failure = "goal_mismatch"
+                            break
+                elif self.violations or self.contacts:
                     self.failure = "safety_violation"
+                # Evaluation only, after settling. Never steer using Gazebo truth.
+                elif any(o.truth_xy is None or self.grid.cell_of(self.grid.from_map(o.truth_xy)) != states[n].goal
+                         for n, o in obs.items()):
+                    self.failure = "goal_mismatch"
             return
         self._settled_since = None
         if self.elapsed - self._last_progress >= NO_PROGRESS_S:
@@ -490,6 +600,14 @@ class Controller:
             "cm_interventions": {n: {"count": r.cm_count, "seconds": round(r.cm_seconds, 3)}
                                  for n, r in self.robot.items()},
         }
+        if self.sensor_only:
+            out.update(min_estimated_sep_m=round(self.min_estimated_sep, 4)
+                       if math.isfinite(self.min_estimated_sep) else None,
+                       truth_goals_ok=self.truth_goals_ok, truth_audit_complete=self.audit_complete)
+            if not self.audit_complete:
+                out.update(contacts=None, violations=None, min_sep_m=None, min_wall_m=None)
+        if isinstance(self.dispatch, DetourDispatch):
+            out["detours"] = self.dispatch.detours
         if isinstance(self.dispatch, OnlineDispatch) and self.dispatch.decision_ms:
             ms = sorted(self.dispatch.decision_ms)
             out.update(decision_ms_mean=round(sum(ms) / len(ms), 4),
@@ -517,7 +635,8 @@ def load_scenario(path: Path, scenario_id: str | None = None) -> tuple[Scenario,
 def spawn_yaml(grid: ArenaGrid, scenario: Scenario) -> str:
     """Robots file (Lab 8 robots_file format) placing each robot on its start cell."""
     lines = [f"# {scenario.id}: generated by marl_swap.ros2_executor spawn-file"]
-    for name, ns in ROBOTS.items():
+    for name in scenario.starts:
+        ns = ROBOTS[name]
         x, y = grid.to_map(grid.center(scenario.starts[name]))
         yaw = math.radians(scenario.yaw_deg[name]) + grid.meta.theta
         lines += [f"- robot_name: {ns}   # cell {list(scenario.starts[name])}",
@@ -551,15 +670,18 @@ def h_gates(paths: dict[str, list[Cell]], scenario: Scenario, blocked: Move) -> 
 def make_dispatch(grid: ArenaGrid, scenario: Scenario, method: str, paths=None, gates: dict | None = None,
                   model: Path | None = None):
     """The dispatcher for a method; CBS plans here (once) unless paths are given."""
+    if method == "rule_detour":
+        return DetourDispatch(grid), {}
     if method == "rule":
         return OnlineDispatch(grid, RulePolicy(), "rule"), {}
     if method == "dqn":
         from marl_swap.dqn_vdn import DqnPolicy
         return OnlineDispatch(grid, DqnPolicy.load(model or DEFAULT_MODEL), "dqn"), {}
-    planner = CbsPlanner()
+    planner = CbsPlanner(max_expansions=200_000)
     info = {}
     if paths is None:
         paths = planner.plan(grid, scenario.starts, scenario.goals)
+        info["max_expansions"] = planner.max_expansions
         info["planning_ms"] = round(planner.last_planning_ms, 2)
     if isinstance(paths, Exhausted) or paths is None:
         raise RuntimeError(f"CBS gave no plan: {paths}")
@@ -575,15 +697,28 @@ def make_dispatch(grid: ArenaGrid, scenario: Scenario, method: str, paths=None, 
 _STATUS = {4: "succeeded", 5: "canceled", 6: "aborted"}
 
 
+def feedback_ok(o, sensor_only):
+    if o.pose_xy is None or o.pose_age > TF_STALE_S or o.odom_age > ODOM_STALE_S:
+        return False
+    return not sensor_only or (o.pose_age >= -CLOCK_SKEW_S and o.odom_age >= -CLOCK_SKEW_S
+                               and all(map(math.isfinite, (*o.pose_xy, o.linear, o.angular))))
+
+
 class RosIO:
     """rclpy side: TF, odom, ground truth, collision monitor twists, FollowPath, SpeedLimit."""
 
-    def __init__(self, grid: ArenaGrid):
+    def __init__(self, grid: ArenaGrid, names, *, sensor_only=False, dry_run=False, audit_truth=False, real_names=None):
+        if real_names is not None and not dry_run:
+            raise ValueError("Hardware supports dry-run only")
+        self.sensor_only = sensor_only or dry_run
+        self.dry_run = dry_run
+        self.robots = {n: (ROBOTS if real_names is None else real_names)[n] for n in names}
         import rclpy
         from geometry_msgs.msg import Twist
         from nav2_msgs.action import FollowPath
         from nav2_msgs.msg import SpeedLimit
         from nav_msgs.msg import Odometry
+        from rclpy.qos import qos_profile_sensor_data
         from rclpy.action import ActionClient
         from rclpy.parameter import Parameter
         from tf2_ros import Buffer, TransformListener
@@ -592,33 +727,44 @@ class RosIO:
         rclpy.init()
         self.grid = grid
         self.node = rclpy.create_node("marl_swap_executor", parameter_overrides=[
-            Parameter("use_sim_time", Parameter.Type.BOOL, True)])
+            Parameter("use_sim_time", Parameter.Type.BOOL, real_names is None)])
         self.buffer = Buffer()
         self.listener = TransformListener(self.buffer, self.node)
         self.clients, self.limiters = {}, {}
-        self.odom_at = {n: None for n in ROBOTS}
-        self.truth = {n: None for n in ROBOTS}
-        self.cm = {n: {"in": 0.0, "out": 0.0} for n in ROBOTS}
-        self.goal_seq = {n: 0 for n in ROBOTS}
-        self.handles = {n: None for n in ROBOTS}
-        self.nav = {n: None for n in ROBOTS}
-        self.limit = {n: None for n in ROBOTS}       # (percent, publish until)
-        for name, ns in ROBOTS.items():
+        self.odom_at = {n: None for n in self.robots}
+        self.odom = {}
+        self.truth = {n: None for n in self.robots}
+        self.cm = {n: {"in": 0.0, "out": 0.0} for n in self.robots}
+        self.goal_seq = {n: 0 for n in self.robots}
+        self.handles = {n: None for n in self.robots}
+        self.nav = {n: None for n in self.robots}
+        self.limit = {n: None for n in self.robots}       # (percent, publish until)
+        for name, ns in self.robots.items():
+            self.node.create_subscription(Odometry, f"/{ns}/odom",
+                                          lambda m, n=name: self._odometry(n, m),
+                                          10 if real_names is None else qos_profile_sensor_data)
+            if dry_run:
+                continue  # no action handles or control publishers in localisation-only mode
             self.clients[name] = ActionClient(self.node, FollowPath, f"/{ns}/follow_path")
             self.limiters[name] = self.node.create_publisher(SpeedLimit, f"/{ns}/speed_limit", 10)
-            self.node.create_subscription(Odometry, f"/{ns}/odom",
-                                          lambda m, n=name: self.odom_at.__setitem__(n, self.now()), 10)
-            self.node.create_subscription(Odometry, f"/{ns}/ground_truth",
-                                          lambda m, n=name: self.truth.__setitem__(n, m), 10)
+            if not sensor_only or audit_truth:
+                self.node.create_subscription(Odometry, f"/{ns}/ground_truth",
+                                              lambda m, n=name: self.truth.__setitem__(n, m), 10)
             self.node.create_subscription(Twist, f"/{ns}/cmd_vel_smoothed",
                                           lambda m, n=name: self.cm[n].__setitem__("in", m.linear.x), 10)
             self.node.create_subscription(Twist, f"/{ns}/cmd_vel",
                                           lambda m, n=name: self.cm[n].__setitem__("out", m.linear.x), 10)
 
+    def _odometry(self, name, message):
+        self.odom[name] = message
+        stamp = message.header.stamp
+        self.odom_at[name] = stamp.sec + stamp.nanosec * 1e-9 if self.sensor_only else self.now()
+
     def now(self) -> float:
         return self.node.get_clock().now().nanoseconds / 1e9
 
-    def wait_ready(self, timeout: float = 60.0) -> None:
+    def wait_ready(self, timeout: float = 60.0, *, warmup_s=0.0) -> None:
+        fresh_since = None
         deadline = time.monotonic() + timeout
         for name, client in self.clients.items():
             if not client.wait_for_server(timeout_sec=max(1.0, deadline - time.monotonic())):
@@ -626,11 +772,24 @@ class RosIO:
         while time.monotonic() < deadline:
             self.rclpy.spin_once(self.node, timeout_sec=0.05)
             obs = self.observe()
-            if all(o.pose_xy is not None and o.truth_xy is not None and o.odom_age < ODOM_STALE_S
-                   and o.pose_age < TF_STALE_S for o in obs.values()):
+            if not obs or not all(feedback_ok(o, self.sensor_only) and (self.sensor_only or o.truth_xy is not None)
+                                  for o in obs.values()):
+                fresh_since = None
+                continue
+            if not warmup_s:
+                return
+            # A single cached TF on graph discovery can be followed by a gap.
+            if any(max(o.pose_age, o.odom_age) > 0.25 or abs(o.linear) >= SETTLE_LINEAR
+                   or abs(o.angular) >= SETTLE_ANGULAR for o in obs.values()):
+                fresh_since = None
+                continue
+            now = self.now()
+            if fresh_since is None:
+                fresh_since = now
+            if now - fresh_since >= warmup_s:
                 return
         missing = {n: [k for k, bad in (("tf", o.pose_xy is None), ("tf fresh", o.pose_age >= TF_STALE_S),
-                                        ("odom", o.odom_age >= ODOM_STALE_S), ("ground truth", o.truth_xy is None)) if bad]
+                                        ("odom", o.odom_age >= ODOM_STALE_S), ("ground truth", not self.sensor_only and o.truth_xy is None)) if bad]
                    for n, o in self.observe().items()}
         raise RuntimeError(f"not ready after {timeout:.0f} s: { {n: m for n, m in missing.items() if m} }")
 
@@ -640,36 +799,55 @@ class RosIO:
         from marl_swap.ros_tools import _yaw
 
         now, out = self.now(), {}
-        for name, ns in ROBOTS.items():
-            pose, age = None, math.inf
+        for name, ns in self.robots.items():
+            pose, age, yaw = None, math.inf, None
             try:
                 t = self.buffer.lookup_transform("map", f"{ns}/base_footprint", Time())
                 pose = (t.transform.translation.x, t.transform.translation.y)
+                yaw = _yaw(t.transform.rotation)
                 age = now - Time.from_msg(t.header.stamp).nanoseconds / 1e9
             except Exception:  # noqa: BLE001 - TF not available yet
                 pass
-            truth = self.truth[name]
+            truth = None if self.sensor_only else self.truth[name]
+            speed = self.odom.get(name) if self.sensor_only else truth
             cm = self.cm[name]
             nav, self.nav[name] = self.nav[name], None
             out[name] = Observation(
-                pose_xy=pose, pose_age=age,
+                pose_xy=pose, pose_age=age, map_yaw=yaw,
                 odom_age=math.inf if self.odom_at[name] is None else now - self.odom_at[name],
                 truth_xy=None if truth is None else (truth.pose.pose.position.x, truth.pose.pose.position.y),
                 truth_yaw=0.0 if truth is None else _yaw(truth.pose.pose.orientation),
-                linear=0.0 if truth is None else math.hypot(truth.twist.twist.linear.x, truth.twist.twist.linear.y),
-                angular=0.0 if truth is None else truth.twist.twist.angular.z,
+                linear=0.0 if speed is None else math.hypot(speed.twist.twist.linear.x, speed.twist.twist.linear.y),
+                angular=0.0 if speed is None else speed.twist.twist.angular.z,
                 nav=nav, cm_active=abs(cm["out"]) < abs(cm["in"]) - CM_SLOWDOWN_MPS)
         return out
 
+    def gazebo_audit(self):
+        """Keep the optional simulator guard separate from the sensor stream."""
+        from marl_swap.ros_tools import _yaw
+
+        now = self.now()
+        audit = {}
+        for name, msg in self.truth.items():
+            if msg is None:
+                continue
+            stamp = msg.header.stamp
+            if -CLOCK_SKEW_S <= now - (stamp.sec + stamp.nanosec * 1e-9) <= ODOM_STALE_S:
+                p = msg.pose.pose
+                audit[name] = Observation(None, math.inf, math.inf, (p.position.x, p.position.y), _yaw(p.orientation))
+        return audit
+
     def apply(self, commands: list[Command]) -> None:
+        if self.dry_run:
+            raise RuntimeError("Dry run cannot send motion commands")
         from marl_swap.ros_tools import edge_path
 
         for c in commands:
             if c.kind == "follow":
-                a = self.grid.to_map(self.grid.center(c.move.source))
-                b = self.grid.to_map(self.grid.center(c.move.target))
+                a = nav_waypoint(self.grid, c.move.source)
+                b = nav_waypoint(self.grid, c.move.target)
                 goal = self.FollowPath.Goal(path=edge_path(self.node, a, b), controller_id="FollowPath",
-                                            goal_checker_id="goal_checker")
+                                            goal_checker_id=goal_checker(self.grid, c.move.target))
                 self.goal_seq[c.robot] += 1
                 seq = self.goal_seq[c.robot]
                 future = self.clients[c.robot].send_goal_async(goal)
@@ -717,7 +895,8 @@ class RosIO:
             if self.now() < next_step:
                 continue
             next_step += period
-            self.apply(controller.step(self.now(), self.observe()))
+            audit = self.gazebo_audit() if self.sensor_only else None
+            self.apply(controller.step(self.now(), self.observe(), audit=audit))
             self.publish_limits()
         settle = self.now() + 1.0
         while self.now() < settle:                      # let cancels and limits go out
@@ -726,7 +905,7 @@ class RosIO:
 
     def close(self) -> None:
         self.node.destroy_node()
-        self.rclpy.shutdown()
+        self.rclpy.try_shutdown()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -734,9 +913,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=("spawn-file", "run"))
     parser.add_argument("--scenario", type=Path, required=True)
     parser.add_argument("--id")
-    parser.add_argument("--method", choices=("cbs_adg", "follow", "rule", "dqn"), default="cbs_adg")
+    parser.add_argument("--method", choices=METHODS, default="cbs_adg")
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL, help="DQN weights for --method dqn")
     parser.add_argument("--no-delays", action="store_true")
+    parser.add_argument("--sensor-replay", action="store_true")
     parser.add_argument("--grid", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
@@ -762,23 +942,41 @@ def main(argv: list[str] | None = None) -> int:
                     variant="delay" if use_delays and scenario.delays else "no_delay",
                     map_sha256=grid.meta.map_sha256, spec_version=SPEC_VERSION, git_commit=_git_commit(),
                     t_step_s=T_STEP_S)
-    io = RosIO(grid)
+    if args.sensor_replay and not info.get("nominal_valid"):
+        raise RuntimeError("Invalid CBS replay plan")
+    log.meta["sensor_only"] = args.sensor_replay
+    io = RosIO(grid, scenario.starts, sensor_only=args.sensor_replay, audit_truth=True)
     try:
         from marl_swap.ros_tools import loaded_footprints
         try:
-            log.meta["footprints_loaded"] = loaded_footprints(io.node)
+            log.meta["footprints_loaded"] = loaded_footprints(io.node, io.robots.values())
         except Exception as error:  # noqa: BLE001 - recorded, not fatal
             log.meta["footprints_loaded"] = {"error": str(error)}
-        io.wait_ready()
-        controller = Controller(grid, scenario, dispatch, use_delays, log=log)
+        try:
+            io.wait_ready(warmup_s=1.5 if args.sensor_replay else 0.0)
+        except RuntimeError as error:
+            print(f"Startup failed before dispatch: {error}", file=sys.stderr)
+            return os.EX_TEMPFAIL
+        if args.sensor_replay:
+            from marl_swap.manual_swap import check_clearance, start_cell
+            obs = io.observe()
+            xy = {n: o.pose_xy for n, o in obs.items()}
+            if any(start_cell(grid, n, xy[n]) != c for n, c in scenario.starts.items()):
+                raise RuntimeError("Localised replay starts do not match the requested cells")
+            check_clearance(grid, scenario.starts, xy)
+        controller = Controller(grid, scenario, dispatch, use_delays, log=log, sensor_only=args.sensor_replay)
         io.run(controller)
     finally:
         io.close()
+    return write_result(log, info, controller, args.out)
+
+
+def write_result(log, info, controller, out):
     log.metrics.update(info, **controller.metrics())
-    if args.out:
-        log.write(args.out)
-        columns = ["t"] + [f"{n}_{k}" for n in ROBOTS for k in ("true_x", "true_y", "true_yaw", "amcl_x", "amcl_y")]
-        args.out.with_suffix(".trace.json").write_text(json.dumps({"columns": columns, "rows": controller.trace}))
+    if out:
+        log.write(out)
+        columns = ["t"] + [f"{n}_{k}" for n in controller.robot for k in ("true_x", "true_y", "true_yaw", "amcl_x", "amcl_y")]
+        out.with_suffix(".trace.json").write_text(json.dumps({"columns": columns, "rows": controller.trace}))
     print(json.dumps(log.metrics, indent=1))
     return 0 if log.metrics["success"] else 1
 

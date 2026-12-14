@@ -21,6 +21,7 @@ NAV_TUNING ?=
 # optional: a YAML of AMCL parameters (under "/**": ros__parameters) to override the defaults
 AMCL_PARAMS ?=
 STAGGER ?= 0
+MANUAL_LOCALISATION ?= false
 CASE ?= config/endpoints.yaml
 RESULTS ?= results
 SCHEDULE ?= $(RESULTS)/schedule.json
@@ -110,14 +111,14 @@ sim: require-sim
 rviz: require-domain
 sim rviz: mast-head require-overlay
 	@$(ROS_OVERLAY) exec ros2 launch ./launch/navigation.launch.py \
-	  "component:=$@" \
+	  "component:=$@" "manual_localisation:=$(MANUAL_LOCALISATION)" \
 	  "map_file:=$(abspath $(MAP))" "gui:=$(GUI)" "camera:=$(CAMERA)" \
 	  "use_sim_time:=$(USE_SIM_TIME)" $(SIM_ARGS) \
 	  $(if $(WORLD),"world_file:=$(abspath $(WORLD))")
 
 localise: mast-head require-sim
 	@$(ROS_BASE) exec ros2 launch ./launch/navigation.launch.py \
-	  "component:=localise" "map_file:=$(abspath $(MAP))" $(SIM_ARGS) \
+	  "component:=localise" "manual_localisation:=$(MANUAL_LOCALISATION)" "map_file:=$(abspath $(MAP))" $(SIM_ARGS) \
 	  "robot_stagger_s:=$(STAGGER)" $(if $(AMCL_PARAMS),"amcl_params_file:=$(abspath $(AMCL_PARAMS))")
 
 nav: mast-head require-sim require-overlay
