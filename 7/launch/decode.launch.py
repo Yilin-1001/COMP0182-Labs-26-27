@@ -76,7 +76,9 @@ def _actions(context):
         return actions
     choice = LaunchConfiguration("camera_relay").perform(context)
     profile = os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE", "").strip()
-    relay = choice == "true" or (choice == "auto" and use_sim_time == "false" and bool(profile))
+    fastdds = os.environ.get("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp") == "rmw_fastrtps_cpp"
+    relay = fastdds and (choice == "true" or (
+        choice == "auto" and use_sim_time == "false" and bool(profile)))
     print(f"[decode.launch] camera relay: {'on' if relay else 'off'}"
           f"{f' (profile {profile})' if relay and profile else ''}", flush=True)
 

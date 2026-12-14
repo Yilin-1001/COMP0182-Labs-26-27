@@ -1,6 +1,12 @@
 # settings file: .env (REAL, unchanged); SIM terminals set ENV_FILE=.env.sim
+# A sourced network profile owns the ROS settings, including the domain.
+ifdef MAS_NETWORK
+ENV_FILE := ../network/.env
+ARENA ?= real
+else
 ENV_FILE ?= .env
 -include $(ENV_FILE)
+endif
 
 # record caller origins before assigning defaults
 $(foreach name,ROBOT_NAME ROS_DOMAIN_ID USE_SIM_TIME ROS_LOCALHOST_ONLY GUI ARENA MAP TURTLEBOT3_MODEL CAMERA_TOPIC START SEED BLIND_CONFIG NAV_TUNING CAMERA_FPS MARKERS MARKER_SEED,\

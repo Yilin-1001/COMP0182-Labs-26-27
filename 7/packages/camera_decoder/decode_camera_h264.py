@@ -65,14 +65,14 @@ def main():
         parser.error("robot-name must be the robot name without a leading slash")
 
     # custom transports could add a network interface to the localhost participant
-    os.environ["RMW_IMPLEMENTATION"] = "rmw_fastrtps_cpp"
-    os.environ["SKIP_DEFAULT_XML"] = "1"
-    for key in (
-        "FASTRTPS_DEFAULT_PROFILES_FILE",
-        "FASTDDS_DEFAULT_PROFILES_FILE",
-        "FASTDDS_ENVIRONMENT_FILE",
-    ):
-        os.environ.pop(key, None)
+    if os.environ.get("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp") == "rmw_fastrtps_cpp":
+        os.environ["SKIP_DEFAULT_XML"] = "1"
+        for key in (
+            "FASTRTPS_DEFAULT_PROFILES_FILE",
+            "FASTDDS_DEFAULT_PROFILES_FILE",
+            "FASTDDS_ENVIRONMENT_FILE",
+        ):
+            os.environ.pop(key, None)
 
     # load ROS bindings after setting transport defaults
     from cv_bridge import CvBridge  # rusty-linter: ignore

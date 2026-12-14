@@ -175,11 +175,11 @@ def run_observation_check(args):
 
 def run(args, task_config):
     # match the decoder's middleware and transport configuration
-    os.environ["RMW_IMPLEMENTATION"] = "rmw_fastrtps_cpp"
-    os.environ["SKIP_DEFAULT_XML"] = "1"
-    for key in ("FASTRTPS_DEFAULT_PROFILES_FILE", "FASTDDS_DEFAULT_PROFILES_FILE",
-                "FASTDDS_ENVIRONMENT_FILE"):
-        os.environ.pop(key, None)
+    if os.environ.get("RMW_IMPLEMENTATION", "rmw_fastrtps_cpp") == "rmw_fastrtps_cpp":
+        os.environ["SKIP_DEFAULT_XML"] = "1"
+        for key in ("FASTRTPS_DEFAULT_PROFILES_FILE", "FASTDDS_DEFAULT_PROFILES_FILE",
+                    "FASTDDS_ENVIRONMENT_FILE"):
+            os.environ.pop(key, None)
 
     # load ROS and OpenCV dependencies after configuring DDS
     import numpy as np  # rusty-linter: ignore

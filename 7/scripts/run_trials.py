@@ -157,7 +157,10 @@ def main(argv=None):
     design = json.loads((args.design / "design.json").read_text())
     cases = {c["case"]: c for c in design["cases"]}
     env = dict(os.environ, ENV_FILE=".env.sim")
-    env.pop("FASTRTPS_DEFAULT_PROFILES_FILE", None)
+    env["RMW_IMPLEMENTATION"] = "rmw_fastrtps_cpp"
+    for key in ("MAS_NETWORK", "FASTRTPS_DEFAULT_PROFILES_FILE", "FASTDDS_DEFAULT_PROFILES_FILE",
+                "FASTDDS_ENVIRONMENT_FILE"):
+        env.pop(key, None)
     for n in parse_cases(args.cases, len(cases)):
         out = args.out / f"case_{n:02d}"
         if (out / "outcome.json").exists():
