@@ -61,6 +61,10 @@ EPISODE_LIMIT_S = 120 * T_STEP_S
 NO_PROGRESS_S = 60.0
 CM_SLOWDOWN_MPS = 0.005
 TRACE_PERIOD_S = 0.2
+# Per-robot trace columns. Truth exists only in Gazebo; amcl_* is the map->base_footprint TF.
+TRACE_FIELDS = ("true_x", "true_y", "true_yaw", "amcl_x", "amcl_y", "amcl_yaw",
+                "sigma_x", "sigma_y", "sigma_yaw", "cmd_v", "cmd_w")
+TRACE_UNITS = {"t": "s", "x/y/sigma_x/sigma_y": "m", "yaw/sigma_yaw": "rad", "cmd_v": "m/s", "cmd_w": "rad/s"}
 BODY = ((0.038, 0.089), (0.038, -0.089), (-0.102, -0.089), (-0.102, 0.089))   # SPEC §2.4
 
 
@@ -131,6 +135,8 @@ class Observation:
     nav: str | None = None                   # result of the latest FollowPath goal, reported once
     cm_active: bool = False                  # collision monitor output below its input
     map_yaw: float | None = None
+    amcl_sigma: tuple[float, float, float] | None = None   # AMCL x, y, yaw standard deviations
+    cmd: tuple[float, float] | None = None   # last linear, angular velocity sent on cmd_vel
 
 
 @dataclass(frozen=True)
@@ -375,7 +381,7 @@ class Controller:
         self._violating: set = set()
         self._settled_since: float | None = None
         self._last_progress, self._signature = 0.0, None
-        self.trace: list[list] = []          # every TRACE_PERIOD_S: t, then per robot true x y yaw, AMCL x y
+        self.trace: list[list] = []          # every TRACE_PERIOD_S: t, then TRACE_FIELDS per robot
         self._traced_at = -math.inf
         self._pending_nav: dict[str, str] = {}
 
@@ -414,8 +420,12 @@ class Controller:
             row = [round(self.elapsed, 2)]
             for n in self.robot:
                 t = truth.get(n)
+                o = obs[n]
                 row += ([round(v, 4) for v in (*t.truth_xy, t.truth_yaw)] if t and t.truth_xy else [None] * 3)
-                row += [round(v, 4) for v in obs[n].pose_xy]
+                row += [round(v, 4) for v in o.pose_xy]
+                row.append(None if o.map_yaw is None else round(o.map_yaw, 4))
+                row += [round(v, 4) for v in o.amcl_sigma] if o.amcl_sigma else [None] * 3
+                row += [round(v, 4) for v in o.cmd] if o.cmd else [None] * 2
             self.trace.append(row)
         for name, o in obs.items():
             self.core.update_pose(name, self.grid.from_map(o.pose_xy), now)
@@ -698,6 +708,13 @@ def make_dispatch(grid: ArenaGrid, scenario: Scenario, method: str, paths=None, 
 _STATUS = {4: "succeeded", 5: "canceled", 6: "aborted"}
 
 
+def amcl_sigma(variance):
+    """Standard deviations from AMCL's x, y, yaw variances; None until AMCL has published."""
+    if variance is None or not all(math.isfinite(v) and v >= 0 for v in variance):
+        return None
+    return tuple(math.sqrt(v) for v in variance)
+
+
 def feedback_ok(o, sensor_only):
     if o.pose_xy is None or o.pose_age > TF_STALE_S or o.odom_age > ODOM_STALE_S:
         return False
@@ -715,7 +732,7 @@ class RosIO:
         self.dry_run = dry_run
         self.robots = {n: (ROBOTS if real_names is None else real_names)[n] for n in names}
         import rclpy
-        from geometry_msgs.msg import Twist
+        from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
         from nav2_msgs.action import FollowPath
         from nav2_msgs.msg import SpeedLimit
         from nav_msgs.msg import Odometry
@@ -735,7 +752,8 @@ class RosIO:
         self.odom_at = {n: None for n in self.robots}
         self.odom = {}
         self.truth = {n: None for n in self.robots}
-        self.cm = {n: {"in": 0.0, "out": 0.0} for n in self.robots}
+        self.cm = {n: {"in": 0.0, "out": 0.0, "out_w": 0.0} for n in self.robots}
+        self.amcl_var = {n: None for n in self.robots}
         self.goal_seq = {n: 0 for n in self.robots}
         self.handles = {n: None for n in self.robots}
         self.nav = {n: None for n in self.robots}
@@ -744,6 +762,8 @@ class RosIO:
             self.node.create_subscription(Odometry, f"/{ns}/odom",
                                           lambda m, n=name: self._odometry(n, m),
                                           10 if real_names is None else qos_profile_sensor_data)
+            self.node.create_subscription(PoseWithCovarianceStamped, f"/{ns}/amcl_pose",
+                                          lambda m, n=name: self._amcl(n, m), 10)
             if dry_run:
                 continue  # no action handles or control publishers in localisation-only mode
             self.clients[name] = ActionClient(self.node, FollowPath, f"/{ns}/follow_path")
@@ -754,10 +774,14 @@ class RosIO:
             self.node.create_subscription(Twist, f"/{ns}/cmd_vel_smoothed",
                                           lambda m, n=name: self.cm[n].__setitem__("in", m.linear.x), 10)
             self.node.create_subscription(Twist, f"/{ns}/cmd_vel",
-                                          lambda m, n=name: self.cm[n].__setitem__("out", m.linear.x), 10)
+                                          lambda m, n=name: self.cm[n].update(out=m.linear.x, out_w=m.angular.z), 10)
 
     def init_options(self):
         return {}
+
+    def _amcl(self, name, message):
+        c = message.pose.covariance
+        self.amcl_var[name] = (c[0], c[7], c[35])
 
     def _odometry(self, name, message):
         self.odom[name] = message
@@ -823,7 +847,8 @@ class RosIO:
                 truth_yaw=0.0 if truth is None else _yaw(truth.pose.pose.orientation),
                 linear=0.0 if speed is None else math.hypot(speed.twist.twist.linear.x, speed.twist.twist.linear.y),
                 angular=0.0 if speed is None else speed.twist.twist.angular.z,
-                nav=nav, cm_active=abs(cm["out"]) < abs(cm["in"]) - CM_SLOWDOWN_MPS)
+                nav=nav, cm_active=abs(cm["out"]) < abs(cm["in"]) - CM_SLOWDOWN_MPS,
+                amcl_sigma=amcl_sigma(self.amcl_var[name]), cmd=(cm["out"], cm["out_w"]))
         return out
 
     def gazebo_audit(self):
@@ -981,8 +1006,9 @@ def write_result(log, info, controller, out):
     log.metrics.update(info, **controller.metrics())
     if out:
         log.write(out)
-        columns = ["t"] + [f"{n}_{k}" for n in controller.robot for k in ("true_x", "true_y", "true_yaw", "amcl_x", "amcl_y")]
-        out.with_suffix(".trace.json").write_text(json.dumps({"columns": columns, "rows": controller.trace}))
+        columns = ["t"] + [f"{n}_{k}" for n in controller.robot for k in TRACE_FIELDS]
+        out.with_suffix(".trace.json").write_text(
+            json.dumps({"columns": columns, "units": TRACE_UNITS, "rows": controller.trace}))
     print(json.dumps(log.metrics, indent=1))
     return 0 if log.metrics["success"] else 1
 

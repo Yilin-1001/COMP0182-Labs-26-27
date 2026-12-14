@@ -345,4 +345,23 @@ def test_two_robot_swap_uses_only_the_pair_with_frozen_dqn():
     c = drive(rx.Controller(g, scenario, dispatch), KinematicWorld(g, scenario))
     assert c.metrics()["success"], c.metrics()
     assert set(c.robot) == {"A", "B"}
-    assert all(len(row) == 11 for row in c.trace)
+    assert all(len(row) == 1 + 2 * len(rx.TRACE_FIELDS) for row in c.trace)
+
+
+def test_trace_records_heading_amcl_sigma_and_sent_command():
+    g = grid()
+    scenario = _scenario({"A": (15, 10), "B": (8, 14)}, {"A": (15, 10), "B": (8, 14)})
+    c = rx.Controller(g, scenario, rx.make_dispatch(g, scenario, "rule")[0], sensor_only=True)
+    obs = {n: rx.Observation(g.to_map(g.center(cell)), 0, 0) for n, cell in scenario.starts.items()}
+    obs["A"].map_yaw, obs["A"].amcl_sigma, obs["A"].cmd = 1.5708, (0.012, 0.0533, 0.0623), (0.06, -0.3)
+    c.step(1., obs)
+    row = dict(zip(["t"] + [f"{n}_{k}" for n in c.robot for k in rx.TRACE_FIELDS], c.trace[-1]))
+    assert (row["A_amcl_yaw"], row["A_sigma_y"], row["A_cmd_v"], row["A_cmd_w"]) == (1.5708, 0.0533, 0.06, -0.3)
+    assert row["A_true_x"] is None and row["B_sigma_x"] is None and row["B_cmd_v"] is None
+
+
+def test_amcl_sigma_from_covariance():
+    assert rx.amcl_sigma(None) is None
+    assert rx.amcl_sigma((0.0004, float("nan"), 0.)) is None
+    assert rx.amcl_sigma((0.0004, 0.002836, -1e-9)) is None
+    assert rx.amcl_sigma((0.0004, 0.0025, 0.01)) == pytest.approx((0.02, 0.05, 0.1))

@@ -74,7 +74,7 @@ class HardwareIO(rx.RosIO):
                     and time.monotonic() - sample[0] < 0.15):
                 cmd = sample[1]
                 msg.linear.x, msg.angular.z = checked_velocity(cmd.linear.x, cmd.angular.z)
-            self.cm[name]["out"] = msg.linear.x
+            self.cm[name].update(out=msg.linear.x, out_w=msg.angular.z)
             output.publish(msg)
 
     def halt(self):
