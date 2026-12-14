@@ -6,7 +6,11 @@ holds the target (for a corridor bay: in the corridor, within 1 m of the sign).
 Map poses are put into the arena frame with the SIM spawn pose (RTAB-Map's map
 frame starts at the robot). Infrastructure failures are listed, not scored.
 
-Writes trials.csv, summary.md and figures to <runs>/../report/:
+Writes trials.csv, summary.md and figures (PNG + PDF) to <runs>/../report/:
+  coverage      test coverage on the map: how often each wall position held a sign,
+                the 210 signs, the allowed start area and the 70 starts with headings
+  results       outcome on the map: how each sign was confirmed, success per kind of
+                wall, starts and parking poses by outcome (--compare: two runs side by side)
   markers.png   every sign position, by fruit and by how it was confirmed
   starts.png    every start pose with its heading, start zones and headings
   parks.png     every parking pose and its target sign
@@ -14,7 +18,7 @@ Writes trials.csv, summary.md and figures to <runs>/../report/:
   times.png     search time per target region
   overview.png  one small map per case
 
-  python3 scripts/trial_report.py [--runs DIR]
+  python3 scripts/trial_report.py [--runs DIR] [--compare OTHER_RUNS_DIR]
 """
 
 import argparse
@@ -40,6 +44,13 @@ FRUIT = {"banana": "#257de0", "apple": "#f47230", "strawberry": "#00b894"}
 GOOD, BAD = "#0aac23", "#dc3c3d"
 INK, INK2, WALL, ROOM, CORR = "#191919", "#666666", "#555555", "#e4e4e4", "#f6f6f6"
 KIND_MARK = {"door": "o", "look": "^", "missed": "x"}
+# room names where the starts do not cover them (front_right holds a start zone)
+LABEL_XY = {"front_right": (2.26, 0.83)}
+
+
+def label_xy(name):
+    x0, y0, x1, y1 = rm.ROOMS["real"][name][0]
+    return LABEL_XY.get(name, ((x0 + x1) / 2, (y0 + y1) / 2))
 
 
 def to_arena(xy, spawn):
@@ -184,6 +195,208 @@ def sign_mark(ax, s, row, ms=7, inward=0.06):
                 mew=1.6, zorder=5)
     else:
         ax.plot(x, y, "o", color="#aaaaaa", ms=ms * 0.8, zorder=4)
+
+
+def save(fig, path, dpi=150):
+    """PNG for a quick look, vector PDF for the report."""
+    fig.savefig(path.with_suffix(".png"), dpi=dpi)
+    fig.savefig(path.with_suffix(".pdf"))
+
+
+def cell_labels(ax, cases, rows, fontsize=6.5):
+    """Kind of wall and successful / run cases, in white on the outer wall behind the signs."""
+    cell_n, cell_ok, cell_xy = Counter(), Counter(), defaultdict(list)
+    for c in cases:
+        r = rows[c["case"]]
+        for s in c["signs"]:
+            key = (s["region"], s["cell"])
+            if r["state"] in ("success", "failure"):
+                cell_n[key] += 1
+                cell_ok[key] += r["state"] == "success"
+            cell_xy[key].append((s["x"], s["y"], s["yaw"]))
+    for key, pts in cell_xy.items():
+        x, y = np.mean([p[:2] for p in pts], axis=0)
+        yaw = pts[0][2]
+        x, y = x - 0.1 * math.cos(yaw), y - 0.1 * math.sin(yaw)
+        vertical = abs(math.cos(yaw)) > 0.5
+        sep = "  " if vertical else "\n"
+        ax.text(x, y, f"{key[1].replace('_', ' ')}{sep}{cell_ok[key]}/{cell_n[key]}", fontsize=fontsize,
+                color="white", ha="center", va="center", rotation=90 if vertical else 0, zorder=6)
+
+
+def wall_density(cases, window=0.10):
+    """Per allowed board position (1 cm apart along each outer wall face): the face and
+    how many of the cases' signs lie within window / 2 of it on that face."""
+    import trial_design
+
+    _, _, cells = trial_design.wall_cells()
+    signs = [s for c in cases for s in c["signs"]]
+    out = []
+    for region in cells.values():
+        for samples in region.values():
+            for face, t in samples:
+                n = tuple(int(round(v)) for v in face["normal"])
+                k = 0
+                for s in signs:
+                    if (int(round(math.cos(s["yaw"]))), int(round(math.sin(s["yaw"])))) != n:
+                        continue
+                    along, across = (s["y"], s["x"]) if n[0] else (s["x"], s["y"])
+                    if abs(across - face["line"]) < 0.05 and abs(along - t) <= window / 2 + 1e-9:
+                        k += 1
+                out.append((face, t, k))
+    return out
+
+
+def fig_coverage(plt, cases, rows, ctx, path):
+    """Test coverage: sign positions against the allowed wall positions, starts against the allowed area."""
+    import matplotlib as mpl
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Rectangle
+    import spawn
+
+    geometry, task = ctx[0], ctx[1]
+    fig = plt.figure(figsize=(13, 9))
+    ax = fig.add_axes([0.01, 0.07, 0.66, 0.86])
+    base(ax, ctx, labels=False)
+
+    # wall band: how often each allowed board position held a sign (10 cm window)
+    dens = wall_density(cases)
+    top = max(k for *_, k in dens) or 1
+    cmap = mpl.colors.LinearSegmentedColormap.from_list("seq", ["#cce3fd", "#5fa3ee", "#1f63b8", "#0b3a75"])
+    norm = mpl.colors.Normalize(vmin=1, vmax=top)
+    for face, t, k in dens:
+        nx, ny = face["normal"]
+        colour = "#f2f2f2" if k == 0 else cmap(norm(k))
+        if nx:  # vertical face: band in the wall, behind the face
+            x0 = face["line"] - nx * 0.09 if nx > 0 else face["line"] + 0.02
+            ax.add_patch(Rectangle((x0, t - 0.005), 0.07, 0.0101, fc=colour, ec="none", zorder=2))
+        else:
+            y0 = face["line"] - ny * 0.09 if ny > 0 else face["line"] + 0.02
+            ax.add_patch(Rectangle((t - 0.005, y0), 0.0101, 0.07, fc=colour, ec="none", zorder=2))
+
+    # allowed start area (spawn.py "random" grid) and the starts
+    pool = spawn.candidates(geometry, task, "random")
+    ax.plot([p[0] for p in pool], [p[1] for p in pool], "s", color="#d4d4d4", ms=2.2, mew=0, zorder=2)
+    for c in cases:
+        st = c["start"]
+        ax.annotate("", (st["x"] + 0.17 * math.cos(st["yaw"]), st["y"] + 0.17 * math.sin(st["yaw"])),
+                    (st["x"], st["y"]), arrowprops=dict(arrowstyle="-|>", color=INK, lw=1.0), zorder=5)
+        ax.plot(st["x"], st["y"], "o" if st["signs_in_sight"] == 0 else "s", color=INK, ms=4.5, mfc="white",
+                mew=1.1, zorder=6)
+
+    # signs: colour = fruit; the target (banana) filled, the other two hollow
+    for c in cases:
+        for s in c["signs"]:
+            x, y = s["x"] + 0.06 * math.cos(s["yaw"]), s["y"] + 0.06 * math.sin(s["yaw"])
+            target = s["fruit"] == "banana"
+            ax.plot(x, y, "o", color=FRUIT[s["fruit"]], ms=5.5, mfc=FRUIT[s["fruit"]] if target else "white",
+                    mew=1.4, zorder=5)
+
+    # how often each region held the target, how often each start zone was used
+    targets = Counter(c["target_region"] for c in cases)
+    zones = Counter(c["start"]["zone"] for c in cases)
+    for name in rm.ROOMS["real"]:
+        extra = f", {zones[name]} starts" if zones[name] else ""
+        ax.text(*label_xy(name), f"{name.replace('_', ' ')}\ntarget in {targets[name]}{extra}",
+                color=INK2, fontsize=7.5, ha="center", va="center", zorder=3)
+    for zone, (x, y) in {"corridor_left": (0.85, 1.93), "corridor_mid": (1.59, 1.93),
+                         "corridor_right": (2.33, 1.93)}.items():
+        ax.text(x, y, f"{zones[zone]} starts", color=INK2, fontsize=7.5, ha="center", va="center", zorder=3)
+    ax.text(0.37, 1.2, f"corridor\ntarget in {targets[rm.CORRIDOR]}", color=INK2, fontsize=7.5, ha="center",
+            va="center", zorder=3)
+    n_signs = sum(len(c["signs"]) for c in cases)
+    ax.set_title(f"Test coverage: {n_signs} signs on the allowed outer-wall positions and {len(cases)} start poses",
+                 fontsize=11, color=INK)
+    hs = [Line2D([], [], color=FRUIT["banana"], marker="o", lw=0, ms=6, label="banana (target)"),
+          Line2D([], [], color=FRUIT["apple"], marker="o", mfc="white", lw=0, ms=6, label="apple"),
+          Line2D([], [], color=FRUIT["strawberry"], marker="o", mfc="white", lw=0, ms=6, label="strawberry"),
+          Line2D([], [], color=INK, marker="o", mfc="white", lw=0, ms=5, label="start, hidden (no sign in sight)"),
+          Line2D([], [], color=INK, marker="s", mfc="white", lw=0, ms=5, label="start, 1 sign in sight"),
+          Line2D([], [], color="#d4d4d4", marker="s", lw=0, ms=5, label="allowed start positions"),
+          Line2D([], [], color="#f2f2f2", lw=5, label="allowed sign position, never used")]
+    ax.legend(handles=hs, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=4, frameon=False, fontsize=8)
+
+    cax = fig.add_axes([0.72, 0.14, 0.24, 0.025])
+    cb = fig.colorbar(mpl.cm.ScalarMappable(norm=norm, cmap=cmap), cax=cax, orientation="horizontal")
+    cb.set_label("wall band: signs within 10 cm of a position", fontsize=8, color=INK2)
+    cb.ax.tick_params(labelsize=7, colors=INK2)
+    cb.ax.xaxis.set_major_locator(mpl.ticker.MaxNLocator(integer=True))
+
+    polar = fig.add_axes([0.72, 0.48, 0.24, 0.36], projection="polar")
+    sectors = Counter(c["start"]["sector"] for c in cases)
+    theta = np.arange(8) * math.pi / 4
+    polar.bar(theta, [sectors[k] for k in range(8)], width=math.pi / 4 * 0.85, color="#257de0", alpha=0.85)
+    polar.set_xticks(theta)
+    polar.set_xticklabels([f"{k * 45}°" for k in range(8)], fontsize=8, color=INK2)
+    polar.tick_params(axis="y", labelsize=7, colors=INK2)
+    polar.set_title("start headings: cases per 45° sector", fontsize=9, color=INK, pad=14)
+
+    cells = Counter((s["region"], s["cell"]) for c in cases for s in c["signs"])
+    lo, hi = min(cells.values()), max(cells.values())
+    fig.text(0.72, 0.30, f"{len(cells)} kinds of wall position, {lo}-{hi} signs each\n"
+             f"(narrow middle rooms: 1 kind, so 3x as many)\n"
+             "every region the target in " + (f"{min(targets.values())} cases each" if len(set(targets.values())) == 1
+                                              else f"{min(targets.values())}-{max(targets.values())} cases"),
+             fontsize=8.5, color=INK, va="top")
+    save(fig, path)
+    plt.close(fig)
+
+
+def draw_results(ax, cases, rows, ctx, title):
+    base(ax, ctx, labels=False)
+    for name in rm.ROOMS["real"]:
+        ax.text(*label_xy(name), name.replace("_", " "), color=INK2, fontsize=7, ha="center", va="center", zorder=2)
+    cell_labels(ax, cases, rows)
+    for c in cases:
+        r = rows[c["case"]]
+        for s in c["signs"]:
+            sign_mark(ax, s, r, ms=6)
+        t = next(s for s in c["signs"] if s["fruit"] == "banana")
+        if r["state"] == "failure":  # ring the target of a failed case
+            ax.plot(t["x"] + 0.06 * math.cos(t["yaw"]), t["y"] + 0.06 * math.sin(t["yaw"]), "o", ms=13,
+                    mfc="none", color=BAD, mew=1.5, zorder=6)
+        if "park_x" in r:
+            ok = r["park_ok"]
+            ax.plot([r["park_x"], t["x"]], [r["park_y"], t["y"]], color="#aaaaaa", lw=0.5, zorder=3)
+            ax.plot(r["park_x"], r["park_y"], "*" if ok else "x", color=GOOD if ok else BAD, ms=8 if ok else 7,
+                    mew=1.5, zorder=6)
+        st = c["start"]
+        colour = {"success": GOOD, "failure": BAD}.get(r["state"], "#aaaaaa")
+        ax.annotate("", (st["x"] + 0.14 * math.cos(st["yaw"]), st["y"] + 0.14 * math.sin(st["yaw"])),
+                    (st["x"], st["y"]), arrowprops=dict(arrowstyle="-|>", color=colour, lw=0.9), zorder=5)
+        ax.plot(st["x"], st["y"], "o", color=colour, ms=4, mfc=colour if r["state"] != "failure" else "white",
+                mew=1.1, zorder=6)
+    scored = [rows[c["case"]] for c in cases if rows[c["case"]]["state"] in ("success", "failure")]
+    k, n = sum(r["state"] == "success" for r in scored), len(scored)
+    if n:
+        lo, hi = clopper_pearson(k, n)
+        title += f": {k}/{n} successful ({100 * k / n:.1f} %, 95 % CI {100 * lo:.0f}-{100 * hi:.0f} %)"
+    ax.set_title(title, fontsize=10.5, color=INK)
+
+
+def results_handles():
+    from matplotlib.lines import Line2D
+    return fruit_handles(False) + [
+        Line2D([], [], color=GOOD, marker="*", lw=0, ms=9, label="parked in the target's room"),
+        Line2D([], [], color=BAD, marker="x", lw=0, ms=7, mew=1.5, label="parked elsewhere"),
+        Line2D([], [], color=GOOD, marker="o", lw=0, ms=5, label="start, case successful"),
+        Line2D([], [], color=BAD, marker="o", mfc="white", lw=0, ms=5, label="start, case failed"),
+        Line2D([], [], color=BAD, marker="o", mfc="none", lw=0, ms=10, mew=1.5, label="target of a failed case")]
+
+
+def fig_results(plt, panels, ctx, path):
+    """Outcome on the map; panels = [(title, cases, rows), ...] side by side (same layouts)."""
+    fig, axes = plt.subplots(1, len(panels), figsize=(9.5 * len(panels), 9.6), squeeze=False)
+    for ax, (title, cases, rows) in zip(axes[0], panels):
+        draw_results(ax, cases, rows, ctx, title)
+    fig.legend(handles=results_handles(), loc="lower center", ncol=6 if len(panels) > 1 else 4, frameon=False,
+               fontsize=8)
+    if len(panels) == 1:
+        axes[0][0].text(0.5, -0.005, "wall text: kind of wall, successful / run cases with a sign there",
+                        transform=axes[0][0].transAxes, ha="center", va="top", fontsize=8, color=INK2)
+    fig.tight_layout(rect=(0, 0.07 if len(panels) == 1 else 0.05, 1, 0.97))
+    save(fig, path)
+    plt.close(fig)
 
 
 def fig_markers(plt, cases, rows, ctx, path):
@@ -390,6 +603,8 @@ def main(argv=None):
     parser.add_argument("--runs", type=Path, default=RUNS)
     parser.add_argument("--out", type=Path, default=None, help="default: <runs>/../report (pilot: <runs>_report)")
     parser.add_argument("--max-error-m", type=float, default=0.3)
+    parser.add_argument("--compare", type=Path, default=None,
+                        help="an earlier runs folder of the same design: results_compare puts it on the left")
     args = parser.parse_args(argv)
     out = args.out or (args.runs.parent / ("report" if args.runs.name == "runs" else f"{args.runs.name}_report"))
     out.mkdir(parents=True, exist_ok=True)
@@ -439,6 +654,18 @@ def main(argv=None):
     import matplotlib.pyplot as plt
     geometry, task, radius = rm.load("real")
     ctx = (geometry, task, rm.reachable_floor(geometry, [float(v) for v in task["start"]["pose_arena"]], radius), [])
+    plt.rcParams["pdf.fonttype"] = 42
+    fig_coverage(plt, cases, rows, ctx, out / "coverage")
+    fig_results(plt, [("Results", cases, rows)], ctx, out / "results")
+    if args.compare:
+        old = {c["case"]: score(c, args.compare / f"case_{c['case']:02d}", args.max_error_m) for c in cases}
+
+        def label(runs, fallback):
+            v = runs.parent / "code_version.txt"
+            return f"{fallback} (code {v.read_text().strip()})" if v.exists() else fallback
+
+        fig_results(plt, [(label(args.compare, "Before"), cases, old), (label(args.runs, "After"), cases, rows)],
+                    ctx, out / "results_compare")
     fig_markers(plt, cases, rows, ctx, out / "markers.png")
     fig_starts(plt, cases, rows, ctx, out / "starts.png")
     fig_parks(plt, cases, rows, ctx, out / "parks.png")
