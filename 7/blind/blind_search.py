@@ -968,7 +968,16 @@ class BlindSearch(Node):
         self.log(f"PARK: {self.target_fruit} is in {room}; going to its entrance")
         x, y, yaw = self.robot_pose()
         if math.hypot(x - view[0], y - view[1]) > 0.15 or abs(wrap(yaw - view[2])) > 0.2:
-            self.go(view, f"{room} entrance")
+            try:
+                self.go(view, f"{room} entrance")
+            except MissionError:
+                # a look pose by a wall can turn blocked as the map fills in: plan a fresh one
+                fresh = self.sign_look_pose(mid) if entrance.get("kind") == "look" else None
+                if fresh is None:
+                    raise
+                self.log(f"PARK: the look pose is now blocked; using ({fresh[0]:.2f}, {fresh[1]:.2f})")
+                view = fresh
+                self.go(view, f"{room} look")
         self.stop_robot()
         arrived_ns = self.get_clock().now().nanoseconds
         stamps = self.confirm_reading(mid)  # camera: the right sign is in front of us
@@ -1002,7 +1011,15 @@ class BlindSearch(Node):
         # park_pose keeps the stop min_from_view from an entrance view outside the door; a look
         # pose stands in front of the sign, where the parking stop belongs, so it is not passed
         keep_from = None if entrance.get("kind") == "look" else view
-        park, method = park_pose(grid, costmap, profile, keep_from, **settings.park_kwargs(self.cfg))
+        kw = settings.park_kwargs(self.cfg)
+        park, method = park_pose(grid, costmap, profile, keep_from, **kw)
+        if park is None:
+            # a shallow corner or a 0.5 m room: the fallback stop back_clearance from the sign,
+            # and no side margin beyond the costmap's, which keeps the body off the walls
+            self.log(f"PARK: no stop with the usual margins in {room}; relaxing them")
+            park, method = park_pose(grid, costmap, profile, keep_from, **{
+                **kw, "side_clearance": 0.0,
+                "fallback_from_wall": min(kw["back_clearance"], kw["fallback_from_wall"])})
         if park is None:
             raise MissionError(f"No safe parking pose inside {room}")
         self.debug_poses["park"] = park
