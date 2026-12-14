@@ -3,7 +3,7 @@ import math
 import time
 
 from marl_swap import ros2_executor as rx
-from marl_swap.manual_swap import feedback_problem
+from marl_swap.manual_swap import age_problem, running_problem
 
 
 def checked_velocity(linear, angular):
@@ -57,9 +57,10 @@ class HardwareIO(rx.RosIO):
                     raise RuntimeError(f"Unexpected publisher count on /{ns}/{key}")
             if not self.node.count_subscribers(f"/{ns}/cmd_vel"):
                 raise RuntimeError(f"{ns}: velocity subscriber missing")
-            stamp, _, _, variance = self.poses.history[name][-1]
+            history = self.poses.history[name]
+            stamp, _, _, variance = history[-1]
             scan_age, amcl_age = now - self.poses.scan_stamp[name], now - stamp
-            problem = feedback_problem(scan_age, amcl_age, variance)
+            problem = age_problem(scan_age, amcl_age) or running_problem(history)
             if problem:
                 raise RuntimeError(f"{ns}: {problem} (scan_age={scan_age:.3f}s, "
                                    f"amcl_age={amcl_age:.3f}s, variance={variance})")

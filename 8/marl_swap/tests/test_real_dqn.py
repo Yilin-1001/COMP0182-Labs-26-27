@@ -71,3 +71,40 @@ def test_reject_uncertain_history_before_go():
         check_pose_window("A", [bad, good, good])
     check_pose_window("A", [good]*3)
 
+
+def sample(sigma_y_cm, sigma_yaw_deg=0.):
+    import math
+    return (0., (), 0., (0., (sigma_y_cm / 100)**2, math.radians(sigma_yaw_deg)**2))
+
+
+def test_running_check_tolerates_brief_rise_but_not_sustained_or_large():
+    from marl_swap.manual_swap import running_problem
+    # The estop in real_20261214_141019: one sample at 5.33 cm while moving.
+    assert not running_problem([sample(4.9), sample(4.9), sample(5.33)])
+    assert not running_problem([sample(9.), sample(9.), sample(7.)])
+    assert "y=9.00 cm" in running_problem([sample(9.), sample(9.), sample(9.)])
+    assert "in last 3 AMCL samples" in running_problem([sample(9.)] * 3)
+    assert not running_problem([sample(9.)] * 2)
+    assert "y=12.50 cm" in running_problem([sample(4.), sample(4.), sample(12.5)])
+    assert "yaw" in running_problem([sample(4.), sample(4.), sample(4., 26.)])
+    assert running_problem([])
+
+
+def test_validate_uses_running_limits_and_fresh_feedback():
+    from collections import deque
+    io = HardwareIO.__new__(HardwareIO)
+    io.now = lambda: 10.
+    io.robots = {"B": "tb_116"}
+    io.node = SimpleNamespace(count_publishers=lambda t: 0 if t == "/clock" else 1,
+                              count_subscribers=lambda t: 1)
+    history = deque([(9.9, (), 0., sample(5.33)[3])] * 3, maxlen=3)
+    io.poses = SimpleNamespace(map_ok=True, history={"B": history}, scan_stamp={"B": 9.95})
+    io.validate(True)
+    history.extend([(9.9, (), 0., sample(8.5)[3])] * 3)
+    with pytest.raises(RuntimeError, match="tb_116: high AMCL uncertainty"):
+        io.validate(True)
+    history.extend([(9.9, (), 0., sample(1.)[3])] * 3)
+    io.poses.scan_stamp["B"] = 9.
+    with pytest.raises(RuntimeError, match="stale scan"):
+        io.validate(True)
+

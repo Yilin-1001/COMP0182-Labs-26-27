@@ -17,17 +17,22 @@ from marl_swap.real_maps import MAPS, OFFICIAL_LABEL, official_obstacles, planni
 from marl_swap.model import Scenario
 from marl_swap.preview import preview_data, publish_preview
 
-# Shared localisation limits for preflight and hardware execution.
+# Start gate for preflight and before hardware motion.
 MAX_SIGMA = (0.05, 0.05, math.radians(10))
+# Hardware execution. Moving inflates the covariance along the direction of travel, so a run stops
+# after RUN_STRIKES consecutive AMCL samples over RUN_SIGMA, or one sample over HARD_SIGMA.
+RUN_SIGMA = (0.08, 0.08, math.radians(15))
+HARD_SIGMA = (0.12, 0.12, math.radians(25))
+RUN_STRIKES = 3  # at most the ManualPoses history length
 MAX_AMCL_AGE = 2.0
 MAX_SCAN_AGE = 0.5
 CLOCK_SKEW_S = rx.CLOCK_SKEW_S
 
 
-def uncertainty_problem(variance):
+def uncertainty_problem(variance, limits=MAX_SIGMA):
     if variance is None or len(variance) != 3:
         return "missing AMCL covariance"
-    for axis, v, limit in zip(("x", "y", "yaw"), variance, MAX_SIGMA):
+    for axis, v, limit in zip(("x", "y", "yaw"), variance, limits):
         if not math.isfinite(v) or v < 0:
             return f"invalid {axis} AMCL variance"
         if v > limit**2:
@@ -37,7 +42,7 @@ def uncertainty_problem(variance):
     return ""
 
 
-def feedback_problem(scan_age, amcl_age, variance):
+def age_problem(scan_age, amcl_age):
     for label, age, limit in (("scan", scan_age, MAX_SCAN_AGE), ("AMCL", amcl_age, MAX_AMCL_AGE)):
         if not math.isfinite(age):
             return f"missing or invalid {label} timestamp"
@@ -45,7 +50,24 @@ def feedback_problem(scan_age, amcl_age, variance):
             return f"future {label} timestamp by {-age:.3f} s (limit {CLOCK_SKEW_S:.3f} s)"
         if age > limit:
             return f"stale {label}, age {age:.3f} s (limit {limit:.3f} s)"
-    return uncertainty_problem(variance)
+    return ""
+
+
+def feedback_problem(scan_age, amcl_age, variance):
+    return age_problem(scan_age, amcl_age) or uncertainty_problem(variance)
+
+
+def running_problem(history):
+    """Tolerate a brief covariance rise while moving, never a sustained or large one."""
+    if not history:
+        return "missing AMCL covariance"
+    if problem := uncertainty_problem(history[-1][3], HARD_SIGMA):
+        return problem
+    recent = list(history)[-RUN_STRIKES:]
+    problems = [uncertainty_problem(variance, RUN_SIGMA) for *_, variance in recent]
+    if len(recent) == RUN_STRIKES and all(problems):
+        return f"{problems[-1]} in last {RUN_STRIKES} AMCL samples"
+    return ""
 
 
 def check_pose_window(name, history):
