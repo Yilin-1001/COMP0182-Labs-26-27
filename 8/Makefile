@@ -106,7 +106,7 @@ build: mast-head ## Build the local planner and pinned video packages
 
 ##@ Task 1: Observe the robots (SIM)
 sim: ## Start Gazebo with the two demonstration robots
-localise: ## Start the shared map and AMCL (use the same ROBOTS file as sim)
+localise: ## SIM map and AMCL, or REAL localisation and RViz preview for a hardware profile
 nav: ## Start Nav2 for the same robots as sim
 rviz: ## Show the configured robots and their routes
 run: ## Run the demonstration (DEMO=concurrent or waiting)
@@ -121,10 +121,22 @@ sim rviz: mast-head require-overlay
 	  "use_sim_time:=$(USE_SIM_TIME)" $(SIM_ARGS) \
 	  $(if $(WORLD),"world_file:=$(abspath $(WORLD))")
 
+ifneq ($(filter dds zenoh,$(MAS_NETWORK)),)
+export REAL_MAP ?= custom
+ifneq ($(origin MAP),command line)
+MAP := $(if $(filter official,$(REAL_MAP)),maps/physical_arena.yaml,maps/arena_real_1cm.yaml)
+else
+$(error Use REAL_MAP=custom or REAL_MAP=official in a hardware profile)
+endif
+localise: mast-head require-domain require-overlay
+	@$(ROS_OVERLAY) exec python3 -m marl_swap.real_run --dry-run --map "$$REAL_MAP" \
+	  --domain "$$ROS_DOMAIN_ID" --robots $$MAS_ROBOTS
+else
 localise: mast-head require-sim
 	@$(ROS_BASE) exec ros2 launch ./launch/navigation.launch.py \
 	  "component:=localise" "manual_localisation:=$(MANUAL_LOCALISATION)" "map_file:=$(abspath $(MAP))" $(SIM_ARGS) \
 	  "robot_stagger_s:=$(STAGGER)" $(if $(AMCL_PARAMS),"amcl_params_file:=$(abspath $(AMCL_PARAMS))")
+endif
 
 nav: mast-head require-sim require-overlay
 	@$(ROS_OVERLAY) exec ros2 launch ./launch/navigation.launch.py \
@@ -140,6 +152,7 @@ require-domain:
 	  echo 'Set ROS_DOMAIN_ID to your assigned domain (0-232).' >&2; exit 2; }
 
 require-sim: require-domain
+	@[[ "$${REAL_MAP:-custom}" == custom ]] || { echo "Official map is REAL only." >&2; exit 2; }
 	@[[ "$$USE_SIM_TIME" == true && "$$ROS_LOCALHOST_ONLY" == 1 ]] || { \
 	  echo 'SIM requires USE_SIM_TIME=true and ROS_LOCALHOST_ONLY=1.' >&2; \
 	  exit 2; }

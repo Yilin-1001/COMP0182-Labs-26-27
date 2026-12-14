@@ -2,6 +2,7 @@
 _mas_profile() {
     local mode=$1 dir prefix rmw domain names profile="" sim=false localhost=0
     local SIM_DOMAIN=39 SIM_ROBOT=tb_3 REAL_DOMAIN="" REAL_ROBOTS="" DDS_PROFILE=""
+    local REAL_MAP=custom
     local ZENOH_TARGETS="" ZENOH_PORT=7447
     dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || return 1
     if [[ -f $dir/.env ]]; then
@@ -11,10 +12,14 @@ _mas_profile() {
     domain=$REAL_DOMAIN
     names=$REAL_ROBOTS
     case "$mode" in
-        sim) domain=$SIM_DOMAIN; names=$SIM_ROBOT; sim=true; localhost=1 ;;
+        sim) REAL_MAP=custom; domain=$SIM_DOMAIN; names=$SIM_ROBOT; sim=true; localhost=1 ;;
         dds) profile=$DDS_PROFILE ;;
         zenoh) rmw=rmw_zenoh_cpp ;;
         *) return 2 ;;
+    esac
+    case "$REAL_MAP" in
+        custom|official) ;;
+        *) echo "REAL_MAP must be custom or official" >&2; return 2 ;;
     esac
     if ! [[ $domain =~ ^(0|[1-9][0-9]{0,2})$ && $domain -le 232 &&
             $names =~ ^tb_[A-Za-z0-9_]+(\ tb_[A-Za-z0-9_]+)*$ ]]; then
@@ -37,10 +42,11 @@ _mas_profile() {
     RMW_IMPLEMENTATION=$rmw python3 -c 'from rclpy.utilities import get_rmw_implementation_identifier as rmw; print(rmw())' || return 1
     unset FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE FASTDDS_ENVIRONMENT_FILE SKIP_DEFAULT_XML
     unset ZENOH_CONFIG_OVERRIDE ZENOH_SESSION_CONFIG_URI ZENOH_ROUTER_CONFIG_URI ZENOH_ROUTER_CHECK_ATTEMPTS
-    unset ENV_FILE
+    unset ENV_FILE MAP
+    declare -gx REAL_MAP="$REAL_MAP"
     if [[ -n $profile ]]; then export FASTRTPS_DEFAULT_PROFILES_FILE=$profile; fi
     export MAS_NETWORK=$mode RMW_IMPLEMENTATION=$rmw ROS_DOMAIN_ID=$domain
     export ROBOT_NAME=${names%% *} MAS_ROBOTS="$names" USE_SIM_TIME=$sim ROS_LOCALHOST_ONLY=$localhost
-    echo "MAS $mode domain=$domain robots=$names"
+    echo "MAS $mode domain=$domain map=$REAL_MAP robots=$names"
 }
 _mas_profile "$1"

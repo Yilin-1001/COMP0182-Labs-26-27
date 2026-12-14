@@ -9,6 +9,16 @@ source network/env_zenoh.sh
 for lab in 7 8; do
     make -s -C "$lab" --eval='check-profile: ; @test "$$RMW_IMPLEMENTATION" = rmw_zenoh_cpp && test "$$USE_SIM_TIME" = false && test -z "$$FASTRTPS_DEFAULT_PROFILES_FILE"' check-profile
 done
+for lab in 7 8; do
+    for selection in custom official; do
+        map=$(make -s -C "$lab" REAL_MAP="$selection" --eval='show-map: ; @test -r "$(MAP)" && realpath "$(MAP)"' show-map)
+        if [[ $selection == official ]]; then
+            [[ $map == "$PWD/8/maps/physical_arena.yaml" ]]
+        else
+            [[ $map == "$PWD/$lab/maps/arena_real"* ]]
+        fi
+    done
+done
 export ZENOH_CONFIG_OVERRIDE=stale
 source network/env_dds.sh
 [[ -z ${ZENOH_CONFIG_OVERRIDE:-} && $RMW_IMPLEMENTATION == rmw_fastrtps_cpp ]]

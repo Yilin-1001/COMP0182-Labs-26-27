@@ -1,6 +1,7 @@
 """Supplied ROS handles and recorded poses for the Lab 7 mission."""
 
 import math
+import os
 from pathlib import Path
 import re
 
@@ -17,7 +18,7 @@ MapPose = tuple[float, float, float]
 VISIT_ORDER = ("room_1", "room_2", "room_3")
 
 
-def mission_goals(config_dir: Path, *, sim: bool):
+def mission_goals(config_dir: Path, *, sim: bool, real_map="custom"):
     """Load a mode's recorded map poses and camera settings."""
     import yaml  # rusty-linter: ignore
 
@@ -28,6 +29,16 @@ def mission_goals(config_dir: Path, *, sim: bool):
         raise ValueError(f"Invalid YAML in {path}: {error}") from error
     if not isinstance(task, dict):
         raise ValueError(f"{path} must contain a YAML mapping")
+
+    if not sim and real_map == "official":
+        # Share the marker key and target, never reuse poses in a different frame.
+        poses = config_dir / "official_poses.yaml"
+        recorded = yaml.safe_load(poses.read_text(encoding="utf-8"))
+        if not isinstance(recorded, dict):
+            raise ValueError(f"Expected a pose mapping in {poses}")
+        task = dict(task, start_pose=recorded.get("start_pose"), rooms=recorded.get("rooms"))
+    elif not sim and real_map != "custom":
+        raise ValueError("REAL_MAP must be custom or official")
 
     finite_vector(task.get("start_pose"), 3, "start_pose (A)")
     rooms = task.get("rooms")
@@ -75,7 +86,7 @@ class MissionNode(Node):
 
         sim = self.get_parameter("use_sim_time").value
         self.target_fruit, self.view_poses, self.goal_poses, observation = mission_goals(
-            Path("config"), sim=sim
+            Path("config"), sim=sim, real_map=os.environ.get("REAL_MAP", "custom")
         )
         self.visit_order = list(VISIT_ORDER)
 

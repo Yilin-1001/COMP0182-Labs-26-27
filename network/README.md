@@ -75,3 +75,56 @@ localisation. Add `--check-config` for an offline launch preview only.
 Use `network/test_profiles.sh` to exercise profile switching and camera relay
 selection. Run `network/test_loopback.sh` for a local Zenoh string exchange
 on 127.0.0.1:17447 (domain 91). Both tests require a configured network/.env.
+
+## Select the REAL map
+
+Set `REAL_MAP=custom` (default) or `REAL_MAP=official` in `network/.env`.
+Source the hardware profile again in every terminal. To override it for a
+session, run `export REAL_MAP=official` **after** sourcing the profile in each
+terminal. Stop existing localisation, mapping and navigation before switching.
+Initialise AMCL again on the selected map. SIM keeps its original geometry.
+
+| Selection | Lab 7 localisation | Lab 8 localisation | Lab 8 planning |
+|---|---|---|---|
+| custom | 7/maps/arena_real.yaml | 8/maps/arena_real_1cm.yaml | Existing 15 cm grid from the 5 cm brick map |
+| official | 8/maps/physical_arena.yaml | 8/maps/physical_arena.yaml | Independent 15 cm grid in official coordinates |
+
+From the repository root after selecting DDS or Zenoh (start the router for Zenoh),
+choose one lab at a time. A make argument applies only to that invocation.
+
+```bash
+make -C 7 localise REAL_MAP=official
+# In a second terminal with the same hardware profile
+make -C 7 rviz REAL_MAP=official
+```
+
+For Lab 7 fixed missions, record start, view and parking poses separately.
+Use `7/config/real_mission.yaml` for custom poses and shared fruit/marker settings.
+Use `7/config/official_poses.yaml` for official poses. Unmeasured entries stay
+null and fail validation. The blind search uses online mapping as before.
+
+Lab 8 needs two or three assigned names in REAL_ROBOTS and matching router
+addresses. Its hardware target starts localisation, RViz and preview only.
+It does not move robots. The default planner is CBS + ADG.
+
+```bash
+make -C 8 localise REAL_MAP=official
+```
+
+For an offline check with example names and no hardware, use the CLI. An explicit
+`--map` overrides the environment. The output includes map path and grid statistics.
+
+```bash
+cd 8
+python3 -m marl_swap.real_run --check-config --domain 116 --robots tb_a tb_b --map official
+```
+
+The official PGM and YAML are unchanged from course upstream commit
+[70800df](https://github.com/adelibasi/COMP0182-Labs-26-27/commit/70800df).
+The lattice in `marl_swap/real_maps.py` was fitted to connect the Lab 9 S1/S2
+reference positions while retaining the 17 cm wall clearance and 6 cm start
+tolerance. It is built in memory from the raster. Both centres and edges exclude
+gray and occupied pixels. The live Nav2 map is checked against its YAML thresholds.
+Only use reference poses in their original frame. Verify the arena and live
+localisation before interpreting any preview. Saved previews and scenarios
+include `map_name`. The existing DQN weights were trained on the custom layout.

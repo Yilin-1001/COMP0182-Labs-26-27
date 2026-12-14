@@ -55,6 +55,7 @@ def publish_preview(io, data):
             pred = data["prediction"]
             result = "goal" if pred["success"] else pred["failure"]
             label.text = f'{data["method"].upper()} prediction / {result} ({pred["ticks"]} steps)'
-        label.pose.position = Point(x=1.59, y=3.13, z=0.3)
+        x, y = (-0.56, 2.98) if data.get("map_name") == "official" else (1.59, 3.13)
+        label.pose.position = Point(x=x, y=y, z=0.3)
         label.color.r = label.color.g = label.color.b = 1.
     io.preview_pub.publish(MarkerArray(markers=markers))

@@ -120,14 +120,14 @@ def localisation(robots, map_file, stagger_s=0.0, amcl_params_file="", manual=Fa
     ]
 
 
-def visualisation(lab_dir, names, directory, camera, use_sim_time, manual=False):
+def visualisation(lab_dir, names, directory, camera, use_sim_time, manual=False, official=False):
     from sim_configuration import rviz_configuration
 
     rviz = directory / "lab8.rviz"
-    rviz.write_text(
-        yaml.safe_dump(rviz_configuration(lab_dir, names, camera, manual=manual)),
-        encoding="utf-8",
-    )
+    config = rviz_configuration(lab_dir, names, camera, manual=manual)
+    if official:
+        config["Visualization Manager"]["Views"]["Current"].update(X=-0.56, Y=1.01, Scale=155)
+    rviz.write_text(yaml.safe_dump(config), encoding="utf-8")
     return [
         Node(
             package="rviz2",
@@ -184,7 +184,8 @@ def launch_component(context):
         )
     elif component == "rviz":
         camera = LaunchConfiguration("camera").perform(context) == "true"
-        actions = visualisation(lab_dir, labels, directory, camera, use_sim_time, manual)
+        official = bool(hardware) and Path(LaunchConfiguration("map_file").perform(context)).name == "physical_arena.yaml"
+        actions = visualisation(lab_dir, labels, directory, camera, use_sim_time, manual, official)
     else:
         raise ValueError(f"Unknown launch component: {component}")
     return [

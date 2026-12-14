@@ -25,8 +25,22 @@ export ROS_LOCALHOST_ONLY ?= 1
 export GUI ?= true
 ## practice (twice the lab arena) or real (measured size, real-size Nav2 + blind settings; set it on the robot too)
 export ARENA ?= practice
+export REAL_MAP ?= custom
+ifeq ($(REAL_MAP),official)
+ifneq ($(USE_SIM_TIME),false)
+$(error REAL_MAP=official requires USE_SIM_TIME=false)
+endif
+ifneq ($(origin MAP),undefined)
+ifneq ($(abspath $(MAP)),$(abspath ../8/maps/physical_arena.yaml))
+$(error Conflicting MAP and REAL_MAP=official)
+endif
+endif
+export MAP := ../8/maps/physical_arena.yaml
+else ifneq ($(REAL_MAP),custom)
+$(error REAL_MAP must be custom or official)
+endif
 ## Map YAML to load (default: the ARENA's map)
-export MAP ?= $(if $(filter real,$(ARENA)),maps/arena_real.yaml,maps/arena.yaml)
+export MAP ?= $(if $(or $(filter real,$(ARENA)),$(filter false,$(USE_SIM_TIME))),maps/arena_real.yaml,maps/arena.yaml)
 ## TurtleBot3 model
 export TURTLEBOT3_MODEL ?= burger
 ## Override the decoded image topic for the camera check

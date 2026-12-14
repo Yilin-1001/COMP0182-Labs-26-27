@@ -156,7 +156,7 @@ def main(argv=None):
 
     design = json.loads((args.design / "design.json").read_text())
     cases = {c["case"]: c for c in design["cases"]}
-    env = dict(os.environ, ENV_FILE=".env.sim")
+    env = dict(os.environ, ENV_FILE=".env.sim", REAL_MAP="custom")
     env["RMW_IMPLEMENTATION"] = "rmw_fastrtps_cpp"
     for key in ("MAS_NETWORK", "FASTRTPS_DEFAULT_PROFILES_FILE", "FASTDDS_DEFAULT_PROFILES_FILE",
                 "FASTDDS_ENVIRONMENT_FILE"):

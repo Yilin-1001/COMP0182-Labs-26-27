@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from marl_swap import ros2_executor as rx
-from marl_swap.geometry import point_segment_distance
+from marl_swap.geometry import point_segment_distance, segment_to_pixel_squares_distance
+from marl_swap.real_maps import MAPS, OFFICIAL_LABEL, official_obstacles, planning_grid
 from marl_swap.model import Scenario
 from marl_swap.preview import preview_data, publish_preview
 
@@ -59,7 +60,11 @@ def start_cell(grid, name, map_xy):
     if cell not in grid.cells or math.dist(xy, grid.center(cell)) > rx.ARRIVAL_RADIUS_M:
         raise ValueError(f"{name}: outside a valid start (within 6 cm of a free cell centre)")
     # An off-centre point can be in a free cell but too close to turn in place.
-    if any(point_segment_distance(map_xy, p, q) < rx.ESTOP_M / 2 for p, q in wall_segments()):
+    if grid.meta.map_yaml == OFFICIAL_LABEL:
+        centre = grid.to_map(grid.center(cell))
+        if segment_to_pixel_squares_distance(map_xy, centre, official_obstacles()) < grid.meta.r_wall:
+            raise ValueError(f"{name}: insufficient clearance on the official map")
+    elif any(point_segment_distance(map_xy, p, q) < rx.ESTOP_M / 2 for p, q in wall_segments()):
         raise ValueError(f"{name}: insufficient wall clearance to rotate")
     return cell
 
@@ -107,20 +112,27 @@ def stamp_s(stamp):
     return stamp.sec + stamp.nanosec * 1e-9
 
 
-def matches_arena(msg):
-    """Check the live trinary occupancy grid against Lab 8's 1 cm localisation map."""
+def matches_arena(msg, map_name="custom"):
+    """Check the live trinary occupancy grid against the selected localisation map."""
     import numpy as np
+    import yaml
     from marl_swap.grid_builder import _read_map
     from marl_swap.ros_tools import _yaw
 
-    spec = _read_map(rx.LAB8 / "maps/arena_real_1cm.yaml")
+    spec = _read_map(MAPS[map_name])
+    # The staff YAML uses free_thresh=0.25, so Nav2 publishes gray 205 as
+    # free. The planning grid still excludes every non-white pixel.
+    yaml_map = yaml.safe_load(MAPS[map_name].read_text())
     pixels = spec["image"][::-1]
+    probability = 1.0 - pixels / 255.0
+    values = np.where(probability > yaml_map["occupied_thresh"], 100,
+                      np.where(probability < yaml_map["free_thresh"], 0, -1))
     info, origin = msg.info, msg.info.origin
     return (msg.header.frame_id == "map" and (info.height, info.width) == pixels.shape
             and math.isclose(info.resolution, spec["resolution"], abs_tol=1e-7)
             and math.dist((origin.position.x, origin.position.y), spec["origin"]) < 1e-6
             and abs(_yaw(origin.orientation) - spec["origin_yaw"]) < 1e-6
-            and np.array_equal(msg.data, np.where(pixels == 0, 100, np.where(pixels == 254, 0, -1)).ravel()))
+            and np.array_equal(msg.data, values.ravel()))
 
 
 class ManualPoses:
@@ -131,6 +143,7 @@ class ManualPoses:
         from std_srvs.srv import Empty
 
         self.io = io
+        self.map_name = "official" if io.grid.meta.map_yaml == OFFICIAL_LABEL else "custom"
         self.map_ok = None
         self.scan_stamp = {}
         if not io.node.get_parameter("use_sim_time").value:
@@ -157,10 +170,10 @@ class ManualPoses:
         self.timer = io.node.create_timer(0.55, self.refresh)
 
     def check_map(self, msg):
-        self.map_ok = matches_arena(msg)
+        self.map_ok = matches_arena(msg, self.map_name)
         if not self.map_ok:
-            raise RuntimeError("Live /map differs from maps/arena_real_1cm.yaml. No dispatch.")
-        print("Verified /map against maps/arena_real_1cm.yaml", flush=True)
+            raise RuntimeError(f"Live /map differs from {MAPS[self.map_name]}. No dispatch.")
+        print(f"Verified /map against {MAPS[self.map_name]}", flush=True)
 
     def route(self, msg):
         if not self.enabled:
@@ -307,9 +320,12 @@ def prepare_preview(grid, scenario, method):
     return dispatch, info, preview
 
 
-def run_manual(names, method, out, start_nav, *, sensor_only=False, dry_run=False, real_names=None):
+def run_manual(names, method, out, start_nav, *, sensor_only=False, dry_run=False, real_names=None,
+               map_name="custom"):
     """Gazebo still supplies safety/benchmark truth. Never use it for the swap plan."""
-    grid = rx.ArenaGrid.load(rx.DEFAULT_OUT)
+    if map_name != "custom" and not dry_run:
+        raise ValueError("Official map supports localisation and preview only")
+    grid = planning_grid(map_name)
     sensor_only = sensor_only or dry_run
     io = rx.RosIO(grid, names, sensor_only=sensor_only, dry_run=dry_run,
                   audit_truth=not dry_run, real_names=real_names)
@@ -325,7 +341,7 @@ def run_manual(names, method, out, start_nav, *, sensor_only=False, dry_run=Fals
         while True:
             print("Measured start cells:", scenario.starts, "Targets:", scenario.goals, flush=True)
             dispatch, info, preview = prepare_preview(grid, scenario, method)
-            preview.update(dry_run=dry_run, map_verified=True,
+            preview.update(dry_run=dry_run, map_verified=True, map_name=map_name,
                            platform="real" if real_names is not None else "gazebo", namespaces=real_names)
             if preview["reference_only"]:
                 pred = preview["prediction"]
@@ -343,7 +359,7 @@ def run_manual(names, method, out, start_nav, *, sensor_only=False, dry_run=Fals
             if scenario is None:
                 scenario, _ = poses.wait()
             print("Replanning before confirmation.", flush=True)
-        (out / "live_scenario.json").write_text(json.dumps({"scenario": scenario.to_dict()}, indent=2))
+        (out / "live_scenario.json").write_text(json.dumps({"map_name": map_name, "scenario": scenario.to_dict()}, indent=2))
         poses.enabled = False
         poses.timer.cancel()
         if dry_run:

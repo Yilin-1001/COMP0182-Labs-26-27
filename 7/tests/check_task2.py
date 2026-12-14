@@ -216,6 +216,16 @@ def check_recorded_poses():
             fixture.assert_not_called()
         return result
 
+    # Official poses must be loaded separately, while target and key stay shared.
+    official = {"start_pose": [0, 0, 0], "rooms": rooms}
+    with patch.object(Path, "read_text", autospec=True, side_effect=[
+        json.dumps(real | {"rooms": {}}), json.dumps(official)
+    ]) as read:
+        result = mission_goals(config_dir, sim=False, real_map="official")
+        read.assert_called_with(config_dir / "official_poses.yaml", encoding="utf-8")
+        if result != ("pear", VIEW_POSES, GOAL_POSES, None):
+            raise AssertionError("Official poses must be independent of custom poses")
+
     room_3 = rooms["room_3"]
     invalid_configs = (
         ({"start_pose": [None, None, None]}, "start_pose"),

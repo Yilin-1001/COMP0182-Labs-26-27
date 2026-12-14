@@ -13,10 +13,12 @@ from pathlib import Path
 from marl_swap.gazebo_run import ready, stop, stop_viewer
 from marl_swap.grid_builder import LAB8
 from marl_swap.manual_swap import run_manual
+from marl_swap.real_maps import MAPS, planning_grid
 
 
 def options(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--map", choices=tuple(MAPS), default=os.environ.get("REAL_MAP", "custom"))
     parser.add_argument("--domain", type=int, required=True)
     parser.add_argument("--robots", nargs="+", required=True, help="actual namespaces in A B [C] order")
     parser.add_argument("--out-dir", type=Path, default=Path(time.strftime("results/challenge2/real_%Y%m%d_%H%M%S")))
@@ -25,6 +27,8 @@ def options(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="localisation and preview only (always enabled)")
     parser.add_argument("--localhost-only", action="store_true", help="for isolated tests with local sensor publishers")
     args = parser.parse_args(argv)
+    if args.map not in MAPS:
+        parser.error("REAL_MAP must be custom or official")
     if not 0 <= args.domain <= 232:
         parser.error("select the robots' ROS domain (0-232)")
     if (len(args.robots) not in (2, 3) or len(set(args.robots)) != len(args.robots)
@@ -38,7 +42,7 @@ def launch_args(args, stage):
         raise ValueError("Hardware supports only localisation and RViz")
     return ["ros2", "launch", str(LAB8/"launch/navigation.launch.py"), f"component:={stage}",
             "use_sim_time:=false", "manual_localisation:=true", "camera:=false",
-            "robot_names:=" + ",".join(args.robots), f"map_file:={LAB8/'maps/arena_real_1cm.yaml'}"]
+            "robot_names:=" + ",".join(args.robots), f"map_file:={MAPS[args.map]}"]
 
 
 def check_graph(node, robots):
@@ -71,7 +75,9 @@ def main(argv=None):
     args = options(argv)
     names = dict(zip("ABC", args.robots))
     stages = {stage: launch_args(args, stage) for stage in ("localise", "rviz")}
-    print(json.dumps(dict(names=names, domain=args.domain, method=args.method, dry_run=True, commands=stages), indent=2), flush=True)
+    grid = planning_grid(args.map)
+    print(json.dumps(dict(names=names, domain=args.domain, method=args.method, dry_run=True,
+                          map=args.map, grid=grid.report(), commands=stages), indent=2), flush=True)
     if args.check_config:
         return 0
     mode = os.environ.get("MAS_NETWORK")
@@ -105,7 +111,8 @@ def main(argv=None):
                     time.sleep(0.25)
                 else:
                     raise RuntimeError(f"Localisation failed to start. See {log}")
-        return run_manual(list(names), args.method, out, start_nav=None, dry_run=True, real_names=names)
+        return run_manual(list(names), args.method, out, start_nav=None, dry_run=True,
+                          real_names=names, map_name=args.map)
 
 
 if __name__ == "__main__":
