@@ -427,7 +427,7 @@ def fig_markers(plt, cases, rows, ctx, path):
     ax.legend(handles=fruit_handles(pending), loc="upper center", bbox_to_anchor=(0.5, -0.01), ncol=4, frameon=False,
               fontsize=8)
     fig.tight_layout()
-    fig.savefig(path, dpi=150)
+    save(fig, path)
     plt.close(fig)
 
 
@@ -473,7 +473,7 @@ def fig_starts(plt, cases, rows, ctx, path):
     for side in ("top", "right"):
         bars.spines[side].set_visible(False)
     bars.set_xlim(0, max(zones.values()) * 1.25)
-    fig.savefig(path, dpi=150)
+    save(fig, path)
     plt.close(fig)
 
 
@@ -500,7 +500,7 @@ def fig_parks(plt, cases, rows, ctx, path):
     n = sum("park_x" in rows[c["case"]] for c in cases)
     ax.set_title(f"Parking poses ({n} cases that reached parking)", fontsize=11, color=INK)
     fig.tight_layout()
-    fig.savefig(path, dpi=150)
+    save(fig, path)
     plt.close(fig)
 
 
@@ -536,7 +536,7 @@ def fig_cells(plt, cases, rows, path):
     ax.legend(loc="lower right", frameon=False, fontsize=8)
     ax.set_title("Cases and successes per region / kind of wall", fontsize=11, color=INK)
     fig.tight_layout()
-    fig.savefig(path, dpi=150)
+    save(fig, path)
     plt.close(fig)
 
 
@@ -567,7 +567,7 @@ def fig_times(plt, cases, rows, path):
     ax.set_title("Time per case by the target's region (bar = median of successes; x = failure)",
                  fontsize=11, color=INK)
     fig.tight_layout()
-    fig.savefig(path, dpi=150)
+    save(fig, path)
     plt.close(fig)
 
 
@@ -593,7 +593,7 @@ def fig_overview(plt, cases, rows, ctx, path):
     fig.suptitle("All cases: signs (colour = fruit, shape = how confirmed), start (arrow), parking (star)",
                  fontsize=11, color=INK)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
-    fig.savefig(path, dpi=110)
+    save(fig, path, dpi=110)
     plt.close(fig)
 
 
