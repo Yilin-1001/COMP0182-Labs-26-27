@@ -16,6 +16,10 @@ same profile at startup. Restart SIM, decode and blind after calibration changes
 
 The calibrated lens has a horizontal half-angle of about 17.4°. NBV uses
 the central 72% of the image angle in the real-size arena and 74% in practice.
+Within that window a wall only counts where a whole sign would lie in the image
+(`coverage.sign_fits`, from the calibrated lens edges and the sign's side): about
+9° left and 8° right at 0.45 m. Marking and view planning use the same test.
+Frames taken while turning faster than `camera.coverage_max_turn_radps` mark nothing.
 The final heading check allows 0.16 rad (9.2°). A successful pose check still
 requires fresh marker readings for confirmation.
 

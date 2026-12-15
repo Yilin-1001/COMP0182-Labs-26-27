@@ -69,6 +69,54 @@ class CoverageSettings:
     pocket_opening_radius: float = 0.35 # > half a doorway, < half the corridor width
     pocket_min_area: float = 0.06       # m^2; ignore slivers
     pocket_wall_weight: float = 3.5     # room walls count more than corridor walls
+    # Calibrated lens edges (distortion included) and the sign's half side: see sign_fits().
+    # 0 keeps the fixed fov_fraction window only.
+    half_left_rad: float = 0.0
+    half_right_rad: float = 0.0
+    marker_half_m: float = 0.0
+
+
+def sign_fits(s: CoverageSettings, bearing, dist) -> np.ndarray:
+    """Would a sign at this bearing (+ left) and range from the lens lie wholly in the image?
+
+    |bearing| <= lens edge - atan(half side / range). Marking a wall as seen and scoring a
+    view both use this test: if only marking did, a stop close to a wall would be chosen
+    for wall it can never mark as seen.
+    """
+    bearing, dist = np.broadcast_arrays(np.asarray(bearing, dtype=float), np.asarray(dist, dtype=float))
+    if not (s.marker_half_m > 0 and s.half_left_rad > 0 and s.half_right_rad > 0):
+        return np.ones(bearing.shape, dtype=bool)
+    edge = np.where(bearing >= 0, s.half_left_rad, s.half_right_rad)
+    return np.abs(bearing) <= edge - np.arctan(s.marker_half_m / np.maximum(dist, 1e-3))
+
+
+class HeadingWindow:
+    """Gain of every heading at one stop, from rays cast all round it (ray_step_deg apart)."""
+
+    def __init__(self, s: CoverageSettings):
+        self.settings = s
+        self.step = math.radians(s.ray_step_deg)
+        self.angles = np.arange(0.0, 2 * math.pi, self.step)
+        n, size = len(self.angles), max(1, int(round(s.hfov_rad * s.fov_fraction / self.step)))
+        self.centre = 0.5 * (size - 1) * self.step
+        self.offsets = np.arange(size) * self.step - self.centre      # ray bearings from the heading
+        self.rays = (np.arange(n)[:, None] + np.arange(size)) % n     # [heading, ray in its window]
+
+    def counted(self, wall, dist) -> np.ndarray:
+        """[heading, ray]: wall rays count where a sign would fit in the image, others always.
+
+        Rays start at the base; the lens is CAMERA_AHEAD_M in front of it along the heading.
+        """
+        d = dist[self.rays]
+        ahead, left = d * np.cos(self.offsets) - CAMERA_AHEAD_M, d * np.sin(self.offsets)
+        return ~wall[self.rays] | sign_fits(self.settings, np.arctan2(left, ahead), np.hypot(ahead, left))
+
+    def best(self, useful, counted):
+        """(gain, yaw) of the heading that collects most of the per-ray values in useful."""
+        sums = (useful[self.rays] * counted).sum(axis=1)
+        j = int(np.argmax(sums))
+        yaw = self.angles[j] + self.centre
+        return float(sums[j]), math.atan2(math.sin(yaw), math.cos(yaw))
 
 
 def pocket_mask(grid: Grid, opening_radius: float, min_area: float) -> np.ndarray:
@@ -167,7 +215,8 @@ class CameraCoverage:
         s = self.settings
         half = 0.5 * s.hfov_rad * s.fov_fraction
         angles = yaw + np.arange(-half, half + 1e-9, math.radians(1.0))
-        wall, _, _, ix, iy = self._visible_wall_rays(grid, x, y, angles)
+        wall, _, dist, ix, iy = self._visible_wall_rays(grid, x, y, angles)
+        wall &= sign_fits(s, angles - yaw, dist)
         before = len(self.seen)
         wx, wy = grid.to_world(ix[wall], iy[wall])
         for px, py in zip(wx, wy):
@@ -271,11 +320,8 @@ class CameraCoverage:
         keep = ~done[cell]  # nothing left to find inside a room whose sign is confirmed
         wx, wy, in_pocket = wx[keep], wy[keep], pockets[cell][keep]
 
-        step = math.radians(s.ray_step_deg)
-        angles = np.arange(0.0, 2 * math.pi, step)
-        n = len(angles)
-        window = max(1, int(round(s.hfov_rad * s.fov_fraction / step)))
-        kernel = np.ones(window)
+        window = HeadingWindow(s)
+        angles, n = window.angles, len(window.angles)
         best = {"rooms": None, "outside": None, "inside": None}
         for x, y, inside in zip(wx, wy, in_pocket):
             if mode == "rooms" and inside:
@@ -292,17 +338,11 @@ class CameraCoverage:
                 useful += ((kind == 2) & (dist < s.max_range)) * s.unknown_weight
             if not useful.any():
                 continue
-            # circular sliding window: the gain of every heading at once
-            ext = np.concatenate([useful, useful[:window - 1]])
-            sums = np.convolve(ext, kernel, mode="valid")[:n]
-            j = int(np.argmax(sums))
-            gain = float(sums[j])
+            gain, yaw = window.best(useful, window.counted(wall, dist))
             if gain < s.min_gain:
                 continue
             travel = math.hypot(x - robot_xy[0], y - robot_xy[1])
             score = gain / (1.0 + s.travel_weight * travel)
-            yaw = angles[j] + 0.5 * (window - 1) * step
-            yaw = math.atan2(math.sin(yaw), math.cos(yaw))
             tiers = ("rooms",) if mode == "rooms" else (("inside",) if inside else ("outside", "inside"))
             for tier in tiers:
                 if best[tier] is None or score > best[tier][4]:
@@ -373,11 +413,8 @@ def next_room_look(coverage: CameraCoverage, grid: Grid, costmap: Grid, robot_xy
     outside = core[np.clip(gy, 0, grid.height - 1), np.clip(gx, 0, grid.width - 1)]
     wx, wy = wx[outside], wy[outside]
 
-    step = math.radians(s.ray_step_deg)
-    angles = np.arange(0.0, 2 * math.pi, step)
-    n = len(angles)
-    window = max(1, int(round(s.hfov_rad * s.fov_fraction / step)))
-    kernel = np.ones(window)
+    window = HeadingWindow(s)
+    angles, n = window.angles, len(window.angles)
     best = {}
     for x, y in zip(wx, wy):
         wall, _, dist, ix, iy = coverage._visible_wall_rays(grid, x, y, angles)
@@ -387,17 +424,12 @@ def next_room_look(coverage: CameraCoverage, grid: Grid, costmap: Grid, robot_xy
         useful[wall] = unseen[iy[wall], ix[wall]]
         room_of_ray[useful] = wall_room[iy[useful], ix[useful]]
         travel = math.hypot(x - robot_xy[0], y - robot_xy[1])
+        counted = window.counted(wall, dist)
         for k in set(room_of_ray[useful].tolist()) & todo.keys():
-            hits = (room_of_ray == k).astype(float)
-            ext = np.concatenate([hits, hits[:window - 1]])
-            sums = np.convolve(ext, kernel, mode="valid")[:n]
-            j = int(np.argmax(sums))
-            gain = float(sums[j])
+            gain, yaw = window.best((room_of_ray == k).astype(float), counted)
             score = gain / (1.0 + s.travel_weight * travel)
             if k not in best or score > best[k].score:
-                yaw = angles[j] + 0.5 * (window - 1) * step
-                best[k] = RoomLook(float(x), float(y), math.atan2(math.sin(yaw), math.cos(yaw)),
-                                   gain, score, todo[k][0], todo[k][1])
+                best[k] = RoomLook(float(x), float(y), yaw, gain, score, todo[k][0], todo[k][1])
     # rooms with too little left to see count as inspected already
     worth = [look for look in best.values() if look.gain >= s.room_look_min_gain]
     if not worth:

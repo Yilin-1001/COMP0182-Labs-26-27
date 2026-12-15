@@ -22,7 +22,8 @@ sys.path[:0] = [str(LAB / "blind"), str(LAB / "scripts")]
 
 from arenas import arena_files, arena_name  # noqa: E402
 from escape import choose_twist, footprint_clearance  # noqa: E402
-from coverage import CAMERA_AHEAD_M, CameraCoverage, CoverageSettings, camera_xy, next_room_look, split_free  # noqa: E402
+from coverage import (CAMERA_AHEAD_M, CameraCoverage, CoverageSettings, HeadingWindow, camera_xy,  # noqa: E402
+                      next_room_look, sign_fits, split_free)
 from doors import detect_doors, next_door_look  # noqa: E402
 from grid import Grid, escape_target, inflate, line_of_sight, on_wall, passable, wall_facing  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
@@ -88,7 +89,7 @@ class SimArena:
     costmap = inflate(grid, **settings.costmap_kwargs(TUNING))
     geometry = json.loads(FILES["geometry"].read_text())
     task = load_task(FILES["task"])
-    coverage = settings.coverage_settings(CFG)
+    coverage = settings.coverage_settings(CFG, settings.marker_task(CFG, ARENA, sim=True)[1])
     doors = settings.door_settings(CFG)
     room_look = settings.room_look_method(CFG)
     scale = 1.0 if ARENA == "practice" else 0.5   # tolerances shrink with the arena
@@ -204,6 +205,57 @@ class CoverageTests(unittest.TestCase):
             for offset in SimArena.doors.view_distances:
                 distance = SimArena.door(station) + offset - CAMERA_AHEAD_M
                 self.assertTrue(s.min_range <= distance <= s.max_range)
+
+    def test_no_coverage_while_nav2_turns(self):
+        """Frames taken while turning are blurred on REAL: the limit must lie below the turn rate."""
+        for arena in ("practice", "real"):
+            camera = settings.load(settings.CONFIGS[arena])["camera"]
+            turn = settings.load(settings.NAV_TUNING[arena])["max_turn_rate_radps"]
+            self.assertLess(camera["coverage_max_turn_radps"], 0.5 * turn)
+
+    def test_sign_fits_agrees_with_the_projected_corners(self):
+        """sign_fits against the calibrated lens itself: all four corners inside the image."""
+        s, cal = SimArena.coverage, CFG["camera"]["calibration"]
+        K, D = np.asarray(cal["K"]), np.asarray(cal["D"])
+        h = s.marker_half_m
+        corners = np.array([[-h, -h, 0], [h, -h, 0], [h, h, 0], [-h, h, 0]])
+        limits = {}
+        for distance in (0.45, 0.6, 0.8, 1.0, 2.0, 2.8):
+            for side in (1, -1):  # + is left of the image
+                inside = []
+                for deg in np.arange(0.0, 20.0, 0.1):
+                    b = side * math.radians(deg)
+                    centre = np.array([-distance * math.sin(b), 0.0, distance * math.cos(b)])
+                    px = cv2.projectPoints(corners, np.array([0.0, -b, 0.0]), centre, K, D)[0][:, 0, 0]
+                    if px.min() < 0 or px.max() > cal["width"] - 1:
+                        break
+                    inside.append(deg)
+                model = [d for d in np.arange(0.0, 20.0, 0.1) if sign_fits(s, side * math.radians(d), distance)]
+                limits[distance, side] = max(inside)
+                self.assertAlmostEqual(max(model), max(inside), delta=0.5, msg=f"{distance} m, side {side}")
+        self.assertLess(limits[0.45, -1], 0.5 * math.degrees(s.hfov_rad) * s.fov_fraction)
+
+    def test_planned_views_are_marked_as_seen(self):
+        """The wall a close stop is chosen for is the wall marked from it (no endless returns)."""
+        s = SimArena.coverage
+        for wall_at in (0.5, 0.7, 1.0):
+            data = np.zeros((160, 160), dtype=np.int16)
+            data[:, 80 + round(wall_at / 0.02)] = 100
+            grid = Grid(data, 0.02, -1.6, -1.6)
+            coverage, window = CameraCoverage(grid.resolution, s), HeadingWindow(s)
+            def rays():
+                wall, _, dist, ix, iy = coverage._visible_wall_rays(grid, 0.0, 0.0, window.angles)
+                wall &= dist >= s.min_range + CAMERA_AHEAD_M
+                useful = np.zeros(len(wall))
+                useful[wall] = coverage.unseen_faces(grid)[iy[wall], ix[wall]]
+                return useful, window.counted(wall, dist)
+            useful, counted = rays()
+            gain, yaw = window.best(useful, counted)
+            j = int(np.argmin(np.abs(np.angle(np.exp(1j * (window.angles + window.centre - yaw))))))
+            self.assertGreater(gain, 0)
+            coverage.mark(grid, *camera_xy(0.0, 0.0, yaw), yaw)
+            useful, counted = rays()
+            self.assertLessEqual((useful[window.rays] * counted).sum(axis=1)[j], 1, f"wall at {wall_at} m")
 
     def test_revisit_candidates_respect_camera_limits(self):
         s = SimArena.coverage
@@ -553,6 +605,10 @@ def simulated_detection(grid, pose, marker, facing, *, coverage=None):
         return False
     bearing = wrap(math.atan2(d[1], d[0]) - pose[2])
     frontal = float(np.dot(-d / dist, facing))
+    if s.marker_half_m > 0:
+        edge = s.half_left_rad if bearing >= 0 else s.half_right_rad
+        if abs(bearing) > edge - math.atan(s.marker_half_m / dist):
+            return False
     return (abs(bearing) <= 0.5 * s.hfov_rad * s.fov_fraction
             and frontal >= math.cos(math.radians(s.max_incidence_deg)) - 1e-12
             and line_of_sight(grid, origin, marker))
@@ -633,9 +689,10 @@ class SearchTests(unittest.TestCase):
         boxes = {}  # marker id -> RoomBox of a confirmed sign (the live node keeps the same)
         state = {"pose": tuple(start), "travelled": 0.0, "room_looks": [], "explore": []}
 
-        def look(pose):
+        def look(pose, turning=False):
             live.scan(pose[0], pose[1])
-            coverage.mark(live.grid, *camera_xy(*pose), pose[2])
+            if not turning:  # the live node marks no coverage while turning (blurred frames)
+                coverage.mark(live.grid, *camera_xy(*pose), pose[2])
             new = False
             for mid, (_, m, n) in markers.items():
                 if mid not in sighted and simulated_detection(truth, pose, m, n):
@@ -647,7 +704,7 @@ class SearchTests(unittest.TestCase):
             turn = wrap(yaw1 - yaw0)
             for k in range(1, int(abs(turn) / math.radians(15)) + 1):
                 yaw = yaw0 + math.copysign(k * math.radians(15), turn)
-                if look((x, y, yaw)) and interrupt:
+                if look((x, y, yaw), turning=True) and interrupt:
                     return (x, y, yaw)
             look((x, y, yaw1))
             return None

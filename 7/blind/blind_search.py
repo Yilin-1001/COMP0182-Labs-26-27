@@ -111,7 +111,10 @@ class BlindSearch(Node):
             raise ValueError("Set robot_name to the full tb_<NAME> namespace")
         sim = self.get_parameter("use_sim_time").value
         self.cfg = cfg = settings.for_robot(cfg, self.robot, sim)
-        self.get_logger().info(f"Search camera HFOV {cfg['camera']['hfov_deg']:.2f} deg")
+        cam = cfg["camera"]
+        self.get_logger().info(f"Search camera HFOV {cam['hfov_deg']:.2f} deg"
+                               + (f" (edges {cam['half_left_deg']:.1f} left, {cam['half_right_deg']:.1f} right)"
+                                  if "half_left_deg" in cam else ""))
         self.base_frame = f"{self.robot}/base_footprint"
         tuning = settings.load(settings.nav_tuning_path(self.arena))
         # controller footprint around base_footprint (front, rear, half width), for the escape
@@ -121,11 +124,11 @@ class BlindSearch(Node):
         mission = yaml.safe_load((LAB / ("config/sim_mission.yaml" if sim else "config/real_mission.yaml")).read_text())
         self.target_fruit = mission.get("target_fruit")
         # side and dictionary are the decoder's (same settings.marker_task); here only the key
-        self.key = settings.marker_task(cfg, self.arena, sim)[0]
+        self.key, marker_side, _ = settings.marker_task(cfg, self.arena, sim)
         if self.target_fruit not in self.key.values():
             raise ValueError(f"target_fruit {self.target_fruit!r} is not in the marker key {self.key}")
 
-        self.coverage = CameraCoverage(0.05, settings.coverage_settings(cfg))
+        self.coverage = CameraCoverage(0.05, settings.coverage_settings(cfg, marker_side))
         self.room_look = settings.room_look_method(cfg)
         self.door_settings = settings.door_settings(cfg)
         self.debug_doors: list = []            # (j1, j2) of the doors found at the last plan

@@ -48,7 +48,9 @@ def for_robot(cfg: dict, robot: str, sim: bool) -> dict:
         return cfg
     fx, _, cx = calibration["K"][0]
     hfov = math.atan(cx / fx) + math.atan((calibration["width"] - cx) / fx)
-    camera = dict(cfg["camera"], calibration=calibration, hfov_deg=math.degrees(hfov))
+    left, right = lens_edges_deg(calibration)
+    camera = dict(cfg["camera"], calibration=calibration, hfov_deg=math.degrees(hfov),
+                  half_left_deg=left, half_right_deg=right)
     # Keep adjacent stationary views overlapping when the calibrated lens is narrower.
     mission = cfg["mission"].copy()
     usable_deg = camera["hfov_deg"] * cfg["coverage"]["fov_fraction"]
@@ -57,9 +59,27 @@ def for_robot(cfg: dict, robot: str, sim: bool) -> dict:
     return dict(cfg, camera=camera, mission=mission)
 
 
-def coverage_settings(cfg: dict) -> CoverageSettings:
-    c = cfg["coverage"]
-    return CoverageSettings(
+def lens_edges_deg(calibration: dict):
+    """Angles from the optical axis to the left and right image edges, through K and D."""
+    import cv2
+    import numpy as np
+
+    K = np.asarray(calibration["K"], dtype=float)
+    D = np.asarray(calibration["D"], dtype=float)
+    cy = K[1, 2]
+    edges = np.array([[[0.0, cy]], [[calibration["width"] - 1.0, cy]]])
+    x = cv2.undistortPoints(edges, K, D).reshape(-1, 2)[:, 0]
+    return math.degrees(math.atan(-x[0])), math.degrees(math.atan(x[1]))
+
+
+def coverage_settings(cfg: dict, marker_side_m: float | None = None) -> CoverageSettings:
+    """marker_side_m (with a calibrated camera): mark only walls where a sign would fit in the image."""
+    c, cam = cfg["coverage"], cfg["camera"]
+    edges = {}
+    if marker_side_m and "half_left_deg" in cam:
+        edges = dict(half_left_rad=math.radians(cam["half_left_deg"]),
+                     half_right_rad=math.radians(cam["half_right_deg"]), marker_half_m=0.5 * marker_side_m)
+    return CoverageSettings(**edges,
         hfov_rad=math.radians(cfg["camera"]["hfov_deg"]), fov_fraction=c["fov_fraction"],
         ray_step_deg=c.get("ray_step_deg", CoverageSettings.ray_step_deg), max_range=c["max_range"],
         max_incidence_deg=c["max_incidence_deg"],

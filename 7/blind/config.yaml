@@ -8,7 +8,8 @@ camera:
   marker_side_m: null                    # decoder solvePnP; null: black_square_m from the task file
   still_linear_mps: 0.03                 # robot counts as stopped below these
   still_angular_radps: 0.15
-  coverage_max_turn_radps: 0.6           # no coverage marks while turning faster
+  coverage_max_turn_radps: 0.15          # no coverage marks while turning faster: frames blur on the real camera
+                                         # (Nav2 turns at 0.5 rad/s, so 0.6 never applied). Same as still_angular_radps
 
 coverage:                                # next-best-view selection
   max_range: 2.9                         # camera-to-wall distance in metres
@@ -92,6 +93,8 @@ mission:
   goal_timeout_s: 120
   max_failed_goals: 6
   dwell_s: 1.0                           # pause at each stop for fresh frames
+  start_spin_step_deg: 45                # calibrated cameras cap this at the usable field of view
+  start_spin_dwell_s: 1.0                # still after each step, as on REAL: coverage only marks still frames
   max_confirm_attempts: 2                # per sign: trips to its entrance before giving up
   confirm_frames: 3                      # consecutive fresh frames to accept a reading
   confirm_timeout_s: 10

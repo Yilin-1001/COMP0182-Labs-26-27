@@ -28,7 +28,7 @@ import math
 import cv2
 import numpy as np
 
-from coverage import camera_xy
+from coverage import camera_xy, sign_fits
 from grid import Grid, cast_rays, line_of_sight, reachable_mask
 
 
@@ -380,7 +380,8 @@ def _gain(coverage, grid: Grid, door: Door, x, y, yaw, unseen) -> float:
     cs = coverage.settings
     half = 0.5 * cs.hfov_rad * cs.fov_fraction
     angles = yaw + np.arange(-half, half + 1e-9, math.radians(cs.ray_step_deg))
-    wall, kind, _, ix, iy = coverage._visible_wall_rays(grid, *camera_xy(x, y, yaw), angles)
+    wall, kind, dist, ix, iy = coverage._visible_wall_rays(grid, *camera_xy(x, y, yaw), angles)
+    wall &= sign_fits(cs, angles - yaw, dist)  # as coverage.mark() counts it
     near_room = cv2.dilate(door.room.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
     ok = grid.inside(ix, iy)
     ixc, iyc = np.clip(ix, 0, grid.width - 1), np.clip(iy, 0, grid.height - 1)
