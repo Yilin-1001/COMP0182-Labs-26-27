@@ -1,0 +1,17 @@
+# The coursework report stays local: this repository is public
+/report/
+
+# Robot recordings: large, and the camera video shows people in the lab
+recordings/
+recordings_*.zip
+*.mp4
+*.db3
+*.db3-shm
+*.db3-wal
+*.mcap
+
+# Caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
