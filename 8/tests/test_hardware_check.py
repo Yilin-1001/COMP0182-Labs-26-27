@@ -20,7 +20,7 @@ class HardwareCheckTests(unittest.TestCase):
         self.node.get_clock().now.side_effect = lambda: self.check.Time(
             seconds=100 + self.elapsed,
         )
-        self.twist = SimpleNamespace(topic_type="geometry_msgs/msg/Twist")
+        self.twist = SimpleNamespace(topic_type="geometry_msgs/msg/Twist", node_name="turtlebot3_node")
         self.node.get_subscriptions_info_by_topic.return_value = [self.twist]
         clock = patch.object(
             self.check, "time", monotonic=lambda: self.elapsed,
@@ -62,6 +62,13 @@ class HardwareCheckTests(unittest.TestCase):
         self.assertEqual(self.problems(), [])
         self.node.get_subscriptions_info_by_topic.assert_called_once_with(
             "/tb_ada/cmd_vel",
+        )
+
+    def test_bag_recorder_is_not_a_drive_subscriber(self):
+        self.twist.node_name = "rosbag2_recorder"
+        self.assertEqual(
+            self.problems(),
+            ["/tb_ada/cmd_vel has no Humble geometry_msgs/msg/Twist subscriber"],
         )
 
     def test_foreign_unprefixed_and_incorrect_frames(self):
@@ -136,7 +143,7 @@ class HardwareCheckTests(unittest.TestCase):
             if self.elapsed >= twist_after:
                 return [self.twist]
             stamped = "geometry_msgs/msg/TwistStamped"
-            return [SimpleNamespace(topic_type=stamped)]
+            return [SimpleNamespace(topic_type=stamped, node_name="turtlebot3_node")]
 
         self.node.create_subscription.side_effect = subscribe
         self.node.get_subscriptions_info_by_topic.side_effect = subscribers

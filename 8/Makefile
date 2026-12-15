@@ -207,3 +207,8 @@ check-hardware: require-domain ## Check every robot in the selected hardware pro
 	  echo "Source network/env_dds.sh or network/env_zenoh.sh first." >&2; exit 2; }
 	@$(ROS_BASE) ../network/check_network.sh && \
 	  for robot in $$MAS_ROBOTS; do python3 scripts/check_hardware.py "$$robot" || exit $$?; done
+
+.PHONY: bag
+bag: require-domain require-overlay ## Record a rosbag of the swap in its own terminal, Ctrl+C to stop (LABEL=name VIDEO=off or on)
+	@[[ -n "$$MAS_ROBOTS" ]] || { echo "Source network/env_zenoh.sh first." >&2; exit 2; }
+	@$(ROS_OVERLAY) exec python3 ../bags/record.py c2 "$(or $(LABEL),swap)" --robots $$MAS_ROBOTS --video "$(or $(VIDEO),off)"

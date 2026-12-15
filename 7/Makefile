@@ -89,7 +89,7 @@ EXPLORE_REV := 326cf8a0b487c34246bb8f3326afbcd69576dc60
 EXPLORE_PATCH := $(abspath patches/explore_lite_viewpoints.patch)
 
 .PHONY: mast-head help require-robot require-sim build sim localise mapping nav \
-	rviz teleop pose explore mission check check-hardware decode blind blind-test arena
+	rviz teleop pose explore mission check check-hardware decode blind blind-test arena bag
 
 mast-head:
 	@printf '$(COLOUR_CYAN)==>$(COLOUR_RESET) Lab 7: ArUco Markers and CV\n'
@@ -200,6 +200,10 @@ blind: ## Find the signs without a map, read each entrance, park in the target r
 blind-test: ## Offline checks of the blind-search geometry on the SIM map
 	@python3 blind/tests/test_offline.py
 
+##@ Recording
+bag: ## Record a rosbag of a run in its own terminal, Ctrl+C to stop (LABEL=name VIDEO=auto, on or off)
+	@$(ROS_OVERLAY) exec python3 ../bags/record.py c1 "$(or $(LABEL),run)" --robots "$$ROBOT_NAME" --video "$(or $(VIDEO),auto)"
+
 ##@ Arenas
 arena: ## Rebuild the ARENA's Gazebo world and map from its config/static JSON
 	@python3 scripts/build_arena.py "$$ARENA"
@@ -220,7 +224,7 @@ require-robot:
 require-sim:
 	@[[ "$$USE_SIM_TIME" == true && "$$ROS_LOCALHOST_ONLY" == 1 ]] || { printf 'For SIM, set USE_SIM_TIME=true and ROS_LOCALHOST_ONLY=1 in .env.\n' >&2; exit 2; }
 
-sim localise mapping nav rviz teleop pose explore decode mission check-hardware check: mast-head require-robot
+sim localise mapping nav rviz teleop pose explore decode mission check-hardware check bag: mast-head require-robot
 sim: require-sim
 
 ifeq ($(USE_SIM_TIME),true)

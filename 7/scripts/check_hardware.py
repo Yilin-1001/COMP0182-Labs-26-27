@@ -76,7 +76,9 @@ def main():
                 problems.append(f"missing TF {odom.child_frame_id} -> {scan.header.frame_id}")
 
         subscribers = node.get_subscriptions_info_by_topic(f"/{name}/cmd_vel")
-        if not any(endpoint.topic_type == "geometry_msgs/msg/Twist" for endpoint in subscribers):
+        # A running bags/record.py subscribes too, but does not drive the robot.
+        if not any(endpoint.topic_type == "geometry_msgs/msg/Twist" and endpoint.node_name != "rosbag2_recorder"
+                   for endpoint in subscribers):
             problems.append(f"/{name}/cmd_vel has no Humble geometry_msgs/msg/Twist subscriber")
 
         if problems:

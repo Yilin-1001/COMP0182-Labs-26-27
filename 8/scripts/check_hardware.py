@@ -69,7 +69,8 @@ def hardware_problems(node, buffer, name, seen):
     cmd_vel = f"/{name}/cmd_vel"
     subscribers = node.get_subscriptions_info_by_topic(cmd_vel)
     twist = "geometry_msgs/msg/Twist"
-    if not any(ep.topic_type == twist for ep in subscribers):
+    # A running bags/record.py subscribes too, but does not drive the robot.
+    if not any(ep.topic_type == twist and ep.node_name != "rosbag2_recorder" for ep in subscribers):
         problems.append(f"{cmd_vel} has no Humble {twist} subscriber")
     return problems
 
