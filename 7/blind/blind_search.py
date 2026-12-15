@@ -76,7 +76,7 @@ from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 from coverage import CameraCoverage, next_room_look  # noqa: E402
-from doors import detect_doors, looked_rooms, next_door_look, stands_at_entrance  # noqa: E402
+from doors import detect_doors, looked_rooms, next_door_look, room_unfinished, stands_at_entrance  # noqa: E402
 from escape import choose_twist  # noqa: E402
 from grid import escape_target, Grid, line_of_sight, on_wall, reachable_mask, wall_facing  # noqa: E402
 from arenas import arena_name  # noqa: E402
@@ -902,8 +902,12 @@ class BlindSearch(Node):
             signs = list(self.sign_axes.values())
             if self.room_look == "doors":
                 self.debug_doors = [(d.j1, d.j2) for d in detect_doors(grid, self.door_settings)]
+                boxes = list(self.room_boxes.values())
                 room = next_door_look(coverage, grid, costmap, (x, y), self.door_settings, inspected, blacklist,
-                                      signs, list(self.room_boxes.values()), exited)
+                                      signs, boxes, exited)
+                if room is not None and room.kind == "exit" and room_unfinished(
+                        coverage, grid, costmap, (x, y), self.door_settings, net_visited, blacklist, signs, boxes):
+                    room = None  # the safety net goes on from here
             else:
                 room = next_room_look(coverage, grid, costmap, (x, y), inspected, blacklist, signs)
             kind = getattr(room, "kind", "room")

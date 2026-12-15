@@ -24,7 +24,7 @@ from arenas import arena_files, arena_name  # noqa: E402
 from escape import choose_twist, footprint_clearance  # noqa: E402
 from coverage import (CAMERA_AHEAD_M, CameraCoverage, CoverageSettings, HeadingWindow, camera_xy,  # noqa: E402
                       next_room_look, sign_fits, split_free)
-from doors import detect_doors, looked_rooms, next_door_look, stands_at_entrance, _in_room  # noqa: E402
+from doors import detect_doors, looked_rooms, next_door_look, room_unfinished, stands_at_entrance, _in_room  # noqa: E402
 from grid import Grid, escape_target, inflate, line_of_sight, on_wall, passable, reachable_mask, wall_facing  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 import settings  # noqa: E402
@@ -388,6 +388,29 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(stop[5], "inside")
         ix, iy = grid.to_cell(*stop[:2])
         self.assertTrue(rooms[2][iy, ix])
+
+    def test_no_exit_from_a_room_with_views_left(self):
+        """A room the safety net entered is left once its useful views are made, not after the first."""
+        grid, costmap = SimArena.grid, SimArena.costmap
+        for door in detect_doors(grid, SimArena.doors):
+            iy, ix = np.nonzero(door.room & (costmap.data < 99))
+            best = np.argmin(costmap.data[iy, ix])
+            x, y = map(float, grid.to_world(ix[best], iy[best]))
+            coverage = CameraCoverage(grid.resolution, SimArena.coverage)
+            args = (coverage, grid, costmap)
+            # a robot that started here, or whose safety-net stops lie elsewhere, leaves by the door
+            self.assertFalse(room_unfinished(*args, (x, y), SimArena.doors))
+            outside = (*(door.mid + 0.3 * door.out), 0.0)
+            self.assertFalse(room_unfinished(*args, (x, y), SimArena.doors, [outside]))
+            visited = [(x, y, 0.0)]
+            coverage.mark(grid, *camera_xy(x, y, 0.0), 0.0)
+            while room_unfinished(*args, visited[-1][:2], SimArena.doors, visited):
+                view = coverage.next_view(*args[1:], visited[-1][:2], visited=visited, within=door.room)
+                self.assertTrue(_in_room(grid, door, view[:2], grow=1), (np.round(door.mid, 2), np.round(view[:2], 2)))
+                coverage.mark(grid, *camera_xy(*view[:3]), view[2])
+                visited.append(view[:3])
+                self.assertLess(len(visited), 20, np.round(door.mid, 2))
+            self.assertGreater(len(visited), 1, np.round(door.mid, 2))
 
     def test_a_used_stop_stays_open_for_other_headings(self):
         """In a closed 0.6 m box every wall is near one spot: one heading used, the others remain."""
@@ -855,6 +878,10 @@ class SearchTests(unittest.TestCase):
             if goal_oriented and method == "doors":
                 door = next_door_look(coverage, live.grid, live.costmap, state["pose"][:2], SimArena.doors,
                                       inspected, signs=signs, room_boxes=list(boxes.values()), exited=exited)
+                if door is not None and door.kind == "exit" and room_unfinished(
+                        coverage, live.grid, live.costmap, state["pose"][:2], SimArena.doors, visited,
+                        signs=signs, room_boxes=list(boxes.values())):
+                    door = None
                 if door is not None:
                     (exited if door.kind == "exit" else inspected).append(door.door.key)
                     stops.append((door.kind, round(door.gain)))

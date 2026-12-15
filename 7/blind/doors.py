@@ -17,7 +17,8 @@ back wall, where its sign hangs.
 
 Exit: a robot on the room side of a door with no door left to look through first
 drives out through that door to its corridor-side stop, facing the corridor, so the
-LiDAR maps the corridor and its doors.
+LiDAR maps the corridor and its doors. A robot the safety net sent into the room does not,
+while that room still has a view worth making (room_unfinished).
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ class DoorSettings:
     view_max_cost: int = 53         # 0..98 global costmap cost at the stop
     match_radius: float = 0.22      # same door across map updates (midpoint distance)
     min_gain: float = 2.5           # rays of unseen room wall / unknown room space worth a look
+    stay_min_gain: float = 10.0     # no exit from a room the safety net entered while a view there has this gain
 
 
 @dataclass
@@ -435,6 +437,23 @@ def looked_rooms(coverage, grid: Grid, costmap: Grid, robot_xy, s: DoorSettings,
                 continue
         mask |= door.room
     return mask
+
+
+def room_unfinished(coverage, grid: Grid, costmap: Grid, robot_xy, s: DoorSettings, visited=(),
+                    blacklist=(), signs=(), room_boxes=()) -> bool:
+    """The safety net brought the robot into this room and a view worth stay_min_gain is left in it.
+
+    Driving out now would mostly mean coming back in for the next heading. The safety net still
+    chooses the next stop, here or elsewhere; slivers of wall (a lower gain) do not count.
+    False for a robot that merely started in the room: the corridor and its doors come first.
+    """
+    for door in detect_doors(grid, s):
+        if (_in_room(grid, door, robot_xy, grow=0)
+                and any(_in_room(grid, door, v[:2], grow=0) for v in visited)):
+            view = coverage.next_view(grid, costmap, robot_xy, blacklist, mode="all", signs=signs,
+                                      room_boxes=room_boxes, visited=visited, within=door.room)
+            return view is not None and view[3] >= s.stay_min_gain
+    return False
 
 
 def next_door_look(coverage, grid: Grid, costmap: Grid, robot_xy, s: DoorSettings,

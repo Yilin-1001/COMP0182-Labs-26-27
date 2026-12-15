@@ -294,7 +294,7 @@ class CameraCoverage:
         return wx[keep], wy[keep]
 
     def next_view(self, grid: Grid, costmap: Grid, robot_xy, blacklist=(), mode="all", signs=(),
-                  room_boxes=(), looked=None, visited=()):
+                  room_boxes=(), looked=None, visited=(), within=None):
         """Best (x, y, yaw, gain, score, tier) stop, or None when nothing is left to see.
 
         mode "rooms" (goal-oriented): stops in the corridor only, and only the
@@ -319,6 +319,7 @@ class CameraCoverage:
         read from the corridor, so it only counts for stops inside these rooms.
         visited: (x, y, yaw) of the stops already made. Only their own view is used up: the
         lens covers about 25 deg, so one spot in a small room may need several headings.
+        within: floor cells of one room: only stops on it count, and only for its own walls.
         """
         s = self.settings
         unseen = self.unseen_faces(grid)
@@ -348,12 +349,17 @@ class CameraCoverage:
         if looked is None:
             looked = np.zeros(pockets.shape, dtype=bool)
         not_looked = ~(cv2.dilate(looked.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
+        if within is not None:
+            looked = within
+            near_room = cv2.dilate(within.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
         wx, wy = self.candidates(grid, costmap, robot_xy, blacklist, looked)
         if not len(wx):
             return None
         gx, gy = grid.to_cell(wx, wy)
         cell = (np.clip(gy, 0, grid.height - 1), np.clip(gx, 0, grid.width - 1))
         keep = ~done[cell]  # nothing left to find inside a room whose sign is confirmed
+        if within is not None:
+            keep &= within[cell]
         wx, wy, in_pocket, in_looked = wx[keep], wy[keep], pockets[cell][keep], looked[cell][keep]
 
         window = HeadingWindow(s)
@@ -372,8 +378,9 @@ class CameraCoverage:
             useful[hit] = weight[iy[hit], ix[hit]]
             if mode != "rooms":  # the safety net may also extend the map
                 useful += ((kind == 2) & (dist < s.max_range)) * s.unknown_weight
-            if not in_room:
-                useful *= not_looked[np.clip(iy, 0, grid.height - 1), np.clip(ix, 0, grid.width - 1)]
+            if within is not None or not in_room:
+                counts = near_room if within is not None else not_looked
+                useful *= counts[np.clip(iy, 0, grid.height - 1), np.clip(ix, 0, grid.width - 1)]
             if not useful.any():
                 continue
             used = [v[2] for v in visited if math.hypot(x - v[0], y - v[1]) <= s.blacklist_radius]

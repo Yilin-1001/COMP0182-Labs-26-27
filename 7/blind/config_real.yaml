@@ -45,6 +45,8 @@ doors:                                   # door-midpoint room looks (blind/doors
   area_ratio: 2.0                        # both sides closed: the room is this much smaller
   room_min_depth: 0.25                   # (scale) cut-off corner, not a door: walls this close behind the line, or less floor than this squared
   min_gain: 2.5                          # weighted rays through a doorway
+  stay_min_gain: 10.0                    # no exit from a room the safety net entered while a view there has this gain;
+                                         # useful views have 14 to 49, slivers of wall 4 to 7
   view_distances: [0.4, 0.46, 0.32, 0.26, 0.56]  # corridor-side offsets in preference order (m)
   match_radius: 0.22                     # same door across map updates (m)
 
