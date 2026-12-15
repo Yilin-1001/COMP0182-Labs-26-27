@@ -115,7 +115,10 @@ def test_network_profile_checks_hardware_before_discovery(monkeypatch, tmp_path)
     monkeypatch.setenv("ROS_DOMAIN_ID", "42")
     monkeypatch.setenv("MAS_ROBOTS", "tb_a tb_b tb_c")
     monkeypatch.setattr(real_run.os, "environ", dict(real_run.os.environ))
-    monkeypatch.setattr(real_run.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    def hardware_check(cmd, **kw):
+        calls.append(cmd)
+        return real_run.subprocess.CompletedProcess(cmd, 0, stdout="Ready")
+    monkeypatch.setattr(real_run.subprocess, "run", hardware_check)
 
     def discover(names):
         assert names == ["tb_a", "tb_b", "tb_c"]

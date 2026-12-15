@@ -46,7 +46,34 @@ A goes to B's place, B to C's and C to A's, with the shared DQN policy. Order A 
 4. In RViz use **2D Pose Estimate** for A, then B, then C. To redo one, type its letter and Enter in
    terminal 4 first. Wait for `READY`, check the previewed paths and the clear arena, type `GO`.
 5. Ctrl+C in terminal 4 stops all robots. Any stale scan, lost localisation, or estimated separation
-   under 0.345 m stops them too. The result is in `8/results/challenge2/real_<time>/result.json`.
+   under 0.345 m stops them too. The terminal prints the recording directory at startup.
 
 Limits: 0.06 m/s and 0.3 rad/s, 15 minutes per run. To rehearse localisation and the preview without
 motion, use `make -C 8 localise`.
+
+## Automatic RViz video and waypoint logs
+
+For a supervised run, `./8/run_real_dqn.sh` creates
+`8/recordings/swap2_YYYYMMDD_HHMMSS/` or `8/recordings/swap3_YYYYMMDD_HHMMSS/`.
+Use `--out-dir` to select a new directory. The ROS bag in step 3 is optional for
+screen recording and stays in `bags/data/`. Preview-only sessions keep their
+`8/results/challenge2/` location and do not record a video.
+
+- `rviz.mp4` captures just this run's RViz window via X11/XWayland. Keep it visible
+  and at its original size. FFmpeg encodes H.264 at 12 fps, CRF 23, without audio.
+  It records up to 40 minutes including setup, and normally stops five seconds
+  after the result is written. Check `ffmpeg.log` if the terminal warns about video.
+  Missing capture tools do not prevent the swap.
+- `terminal.log` contains the supervisor output, including the hardware check and
+  live waypoint reports. Localisation, RViz and each controller have separate logs.
+- `preview.json` contains predicted paths. The DQN selects actions again online.
+  `live_scenario.json`, `result.json` and `result.trace.json` store the confirmed
+  scenario, execution events and sampled trajectories.
+- `waypoints.csv` has one row per robot per online decision, written in completion
+  order. Group by `step` and `robot`. Times are seconds from controller start.
+  Duration includes any deferred start and retries. Coordinates are metres in
+  the map frame. MOVE targets are FollowPath waypoints. ARRIVED uses the measured
+  map pose when the controller confirms arrival. WAIT holds the starting pose
+  until the next decision or the end of the run. `error_m` is the distance from
+  that target to the measured position. STOPPED leaves the unconfirmed endpoint
+  and error blank. A run interrupted before GO has no execution rows.

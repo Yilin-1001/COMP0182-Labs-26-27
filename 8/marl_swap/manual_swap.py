@@ -458,7 +458,14 @@ def run_manual(names, method, out, start_nav, *, sensor_only=False, dry_run=Fals
             log.meta.update(namespaces=real_names, map_name=map_name)
             controller.episode_limit_s = EPISODE_LIMIT_S
             dispatch.strict_barrier = True
-        io.run(controller)
+            from marl_swap.recording import Waypoints
+            report = Waypoints(out, controller, real_names)
+            try:
+                io.run(controller, report)
+            finally:
+                report.close(controller)
+        else:
+            io.run(controller)
         result = rx.write_result(log, info, controller, out / "result.json")
         publish_preview(io, None)
         return result

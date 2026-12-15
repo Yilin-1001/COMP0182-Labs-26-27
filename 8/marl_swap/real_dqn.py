@@ -95,7 +95,7 @@ class HardwareIO(rx.RosIO):
                 output.publish(self.Twist())
             self.rclpy.spin_once(self.node, timeout_sec=0.02)
 
-    def run(self, controller):
+    def run(self, controller, report):
         try:
             self.validate(False)
             for name, ns in self.robots.items():
@@ -121,6 +121,7 @@ class HardwareIO(rx.RosIO):
                     if state.nav not in (None, "succeeded"):
                         raise RuntimeError(f"{name}: FollowPath {state.nav}")
                 commands = controller.step(self.now(), obs)
+                report.observe(controller, obs)
                 if controller.done:
                     break
                 for command in commands:
