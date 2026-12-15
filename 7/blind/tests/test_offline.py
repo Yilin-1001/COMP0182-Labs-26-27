@@ -24,7 +24,7 @@ from arenas import arena_files, arena_name  # noqa: E402
 from escape import choose_twist, footprint_clearance  # noqa: E402
 from coverage import (CAMERA_AHEAD_M, CameraCoverage, CoverageSettings, HeadingWindow, camera_xy,  # noqa: E402
                       next_room_look, sign_fits, split_free)
-from doors import detect_doors, looked_rooms, next_door_look, _in_room  # noqa: E402
+from doors import detect_doors, looked_rooms, next_door_look, stands_at_entrance, _in_room  # noqa: E402
 from grid import Grid, escape_target, inflate, line_of_sight, on_wall, passable, reachable_mask, wall_facing  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 import settings  # noqa: E402
@@ -104,6 +104,12 @@ class SimArena:
         if profile.t_door is not None:
             kwargs.update(settings.door_kwargs(CFG))
         return view_pose(grid, costmap, profile, **kwargs)
+
+    @classmethod
+    def at_entrance(cls, grid, costmap, m, n, xy):
+        r = CFG["room"]
+        return stands_at_entrance(grid, costmap, m, n, xy, cls.doors, min_distance=r["view_min_distance"],
+                                  max_distance=r["view_max_distance"], max_view_angle_deg=r["max_view_angle_deg"])
 
     @classmethod
     def door(cls, station):
@@ -823,7 +829,13 @@ class SearchTests(unittest.TestCase):
                 view = SimArena.view(live.grid, live.costmap, profile)
                 stops.append(("confirm", markers[mid][0]))
                 if view is None:
-                    failed.add(mid)
+                    x, y, _ = state["pose"]
+                    pose = (x, y, math.atan2(m[1] - y, m[0] - x))  # the node's confirm_in_place()
+                    if (SimArena.at_entrance(live.grid, live.costmap, m, n, (x, y))
+                            and simulated_detection(truth, pose, m, n)):
+                        state["pose"] = confirmed[mid] = pose
+                    else:
+                        failed.add(mid)
                     continue
                 pose = drive(view, interrupt=False)
                 if simulated_detection(truth, pose, m, n):
@@ -1069,6 +1081,28 @@ class DoorTests(unittest.TestCase):
             self.assertFalse(in_fruit_room(view, m, n, SimArena.door(station), SimArena.half_width(station)))
             bearing = math.atan2(*(m - view)[::-1])
             self.assertLess(abs(wrap(bearing - math.atan2(-d.out[1], -d.out[0]))), math.radians(15))
+
+    def test_entrance_views_are_outside_the_door(self):
+        """stands_at_entrance accepts every planned entrance view and no place inside the room."""
+        grid, costmap = SimArena.grid, SimArena.costmap
+        for station, (mid, m, n) in SimArena.markers().items():
+            view = SimArena.view(grid, costmap, SimArena.profile(grid, m, n))
+            self.assertTrue(SimArena.at_entrance(grid, costmap, m, n, view[:2]), station)
+            for share in (0.4, 0.6, 0.8):
+                self.assertFalse(SimArena.at_entrance(grid, costmap, m, n, m + share * SimArena.door(station) * n),
+                                 (station, share))
+
+    @unittest.skipUnless(ARENA == "real", "a sign of the real-size random trials")
+    def test_a_sign_beside_its_off_centre_door_reads_from_the_side(self):
+        """Random trial 23: the wall beside the door hides the sign from in front of it."""
+        grid, costmap = SimArena.grid, SimArena.costmap
+        x, y, yaw = SimArena.world([2.56, 0.20, math.pi / 2])
+        m, n = np.array([x, y]), np.array([math.cos(yaw), math.sin(yaw)])
+        for xy, expected in (((2.15, 1.42), True),    # its door look: 19 deg off the sign's normal
+                             ((2.56, 1.42), False),   # on the sign's axis, behind the wall
+                             ((1.95, 1.42), False),   # too oblique
+                             ((2.45, 0.70), False)):  # inside the room
+            self.assertEqual(SimArena.at_entrance(grid, costmap, m, n, SimArena.world([*xy, 0.0])[:2]), expected, xy)
 
     @unittest.skipUnless(ARENA == "real", "SLAM maps recorded in the real-size SIM arena")
     def test_slam_maps_give_only_real_doorways(self):

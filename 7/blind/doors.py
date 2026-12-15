@@ -334,6 +334,28 @@ def room_done(grid: Grid, door: Door, signs=(), room_boxes=()) -> bool:
     return False
 
 
+def stands_at_entrance(grid: Grid, costmap: Grid, marker, facing, robot_xy, s: DoorSettings, *,
+                       min_distance: float, max_distance: float, max_view_angle_deg: float) -> bool:
+    """The robot already stands where an entrance view of this sign may be taken.
+
+    It is outside the door of the sign's room, within the distance and view-angle limits of
+    view_pose, with the sign in line of sight. How far it stands from the sign's axis does not
+    matter: beside an off-centre door the wall hides the sign from every stop near the axis,
+    although it reads well at 10 to 20 degrees.
+    """
+    marker, facing = np.asarray(marker, dtype=float), np.asarray(facing, dtype=float)
+    d = np.asarray(robot_xy, dtype=float) - marker
+    distance = float(np.hypot(*d))
+    if not min_distance <= distance <= max_distance:
+        return False
+    if float(d @ facing) < distance * math.cos(math.radians(max_view_angle_deg)):
+        return False
+    if not 0 <= costmap.value(*robot_xy) < 99 or not line_of_sight(grid, robot_xy, marker):
+        return False
+    rooms = [door for door in detect_doors(grid, s) if _in_room(grid, door, marker + 0.1 * facing)]
+    return bool(rooms) and not any(_in_room(grid, door, robot_xy, grow=0) for door in rooms)
+
+
 def _view(grid: Grid, costmap: Grid, door: Door, reach, s: DoorSettings, sign=1.0):
     """First corridor-side stop on the door's normal the planner accepts.
 
