@@ -76,7 +76,7 @@ from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 from coverage import CameraCoverage, next_room_look  # noqa: E402
-from doors import detect_doors, looked_rooms, next_door_look, room_unfinished, stands_at_entrance  # noqa: E402
+from doors import detect_doors, looked_rooms, next_door_look, room_unfinished  # noqa: E402
 from escape import choose_twist  # noqa: E402
 from grid import escape_target, Grid, line_of_sight, on_wall, reachable_mask, wall_facing  # noqa: E402
 from arenas import arena_name  # noqa: E402
@@ -748,8 +748,6 @@ class BlindSearch(Node):
             _, _, profile, view, source, n = self.entrance_plan(mid, failed)
             if view is None:
                 if trip == 0:
-                    if self.confirm_in_place(mid):
-                        return True
                     # not a failed trip: wait for more observations / map, keep exploring
                     self.deferred[mid] = (self.observation_count(mid), self.stops_reached)
                     self.log(f"CONFIRM {label}: no safe entrance view yet; deferred until seen more")
@@ -793,45 +791,6 @@ class BlindSearch(Node):
             return True
         self.get_logger().warning(f"CONFIRM {label}: attempt {self.confirm_attempts[mid]} failed")
         return False
-
-    def confirm_in_place(self, mid):
-        """No stop near the sign's axis sees it (its door is off-centre), but the robot may
-        already read it from outside the door: then this very pose is its entrance view."""
-        grid, costmap, _ = self.snapshot()
-        r = self.cfg["room"]
-        try:
-            xy, facing, _, _ = self.marker_geometry(mid, grid)
-        except MissionError:
-            return False
-        if not stands_at_entrance(grid, costmap, xy, facing, self.robot_pose()[:2], self.door_settings,
-                                  min_distance=r["view_min_distance"], max_distance=r["view_max_distance"],
-                                  max_view_angle_deg=r["max_view_angle_deg"]):
-            return False
-        label = self.key[mid]
-        self.log(f"CONFIRM {label}: no stop near its axis, but it is in view from outside its door; reading it here")
-        self.stop_robot()
-        stamps = self.read_sign(mid)
-        if stamps is None:
-            self.get_logger().warning(f"CONFIRM {label}: no 3 fresh frames from here")
-            return False
-        pose = self.robot_pose()
-        self.store_look(mid, stamps, pose, pose, in_place=True)
-        self.log(f"ENTRANCE {label} confirmed in place at ({pose[0]:.2f}, {pose[1]:.2f}, {pose[2]:.2f}); "
-                 f"frames {stamps}")
-        return True
-
-    def store_look(self, mid, stamps, pose, measured, **how):
-        """Store an entrance read without a planned entrance view. how: what kind of view it was."""
-        grid, _, _ = self.snapshot()
-        xy, facing, source, _ = self.marker_geometry(mid, grid)
-        self.entrances[mid] = {
-            "id": mid, "label": self.key[mid], "image_stamps_ns": stamps, **how,
-            "view_pose": [round(v, 3) for v in pose],
-            "measured_pose": [round(v, 3) for v in measured],
-            "refined_view_pose": None,
-            "sign_xy": [round(float(v), 3) for v in xy],
-            "door_from_sign_m": None, "facing_source": source}
-        self.sign_axes[mid] = (np.array(xy, dtype=float), np.array(facing, dtype=float))
 
     def phase_explore(self):
         m = self.cfg["mission"]
@@ -1041,10 +1000,19 @@ class BlindSearch(Node):
         if stamps is None:
             self.get_logger().warning(f"REVISIT {label}: no 3 fresh frames at the look pose")
             return False
+        grid, _, _ = self.snapshot()
         try:
-            self.store_look(mid, stamps, pose, measured, kind="look")
+            xy, facing, source, _ = self.marker_geometry(mid, grid)
         except MissionError:
             return False
+        self.entrances[mid] = {
+            "id": mid, "label": label, "image_stamps_ns": stamps, "kind": "look",
+            "view_pose": [round(v, 3) for v in pose],
+            "measured_pose": [round(v, 3) for v in measured],
+            "refined_view_pose": None,
+            "sign_xy": [round(float(v), 3) for v in xy],
+            "door_from_sign_m": None, "facing_source": source}
+        self.sign_axes[mid] = (np.array(xy, dtype=float), np.array(facing, dtype=float))
         self.log(f"ENTRANCE {label} confirmed from the look pose ({measured[0]:.2f}, {measured[1]:.2f}, "
                  f"{measured[2]:.2f}), no door view; frames {stamps}")
         return True
@@ -1101,19 +1069,18 @@ class BlindSearch(Node):
         entrance = self.entrances[mid]
         room = entrance["room"]
         view = tuple(entrance["refined_view_pose"] or entrance["view_pose"])
-        in_front = entrance.get("kind") == "look"  # the view stands in front of the sign, inside its room
         self.log(f"PARK: {self.target_fruit} is in {room}; going to its entrance")
         x, y, yaw = self.robot_pose()
         if math.hypot(x - view[0], y - view[1]) > 0.15 or abs(wrap(yaw - view[2])) > 0.2:
             try:
                 self.go(view, f"{room} entrance")
             except MissionError:
-                # an unplanned view by a wall can turn blocked as the map fills in: plan a fresh one
-                fresh = self.sign_look_pose(mid) if in_front or entrance.get("in_place") else None
+                # a look pose by a wall can turn blocked as the map fills in: plan a fresh one
+                fresh = self.sign_look_pose(mid) if entrance.get("kind") == "look" else None
                 if fresh is None:
                     raise
                 self.log(f"PARK: the look pose is now blocked; using ({fresh[0]:.2f}, {fresh[1]:.2f})")
-                view, in_front = fresh, True
+                view = fresh
                 self.go(view, f"{room} look")
         self.stop_robot()
         arrived_ns = self.get_clock().now().nanoseconds
@@ -1147,7 +1114,7 @@ class BlindSearch(Node):
         grid, costmap, profile, _, _, _ = self.entrance_plan(mid, since_ns=arrived_ns, marker_xy=fused_xy)
         # park_pose keeps the stop min_from_view from an entrance view outside the door; a look
         # pose stands in front of the sign, where the parking stop belongs, so it is not passed
-        keep_from = None if in_front else view
+        keep_from = None if entrance.get("kind") == "look" else view
         kw = settings.park_kwargs(self.cfg)
         park, method = park_pose(grid, costmap, profile, keep_from, **kw)
         if park is None:
