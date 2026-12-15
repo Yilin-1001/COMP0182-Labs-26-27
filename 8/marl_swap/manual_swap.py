@@ -299,7 +299,8 @@ class ManualPoses:
         action = "close the dry run without motion" if dry_run else "execute"
         prompt = f"READY. Verify scans and poses in RViz. Press Enter to {action}, or type a robot letter to reset."
         if hardware:
-            prompt = "READY. Verify both poses, scans, paths and clear arena. Type GO then Enter to move, A/B to reset, Ctrl+C to stop."
+            prompt = ("READY. Verify all poses, scans, paths and clear arena. Type GO then Enter to move, "
+                      f"{'/'.join(self.io.robots)} to reset, Ctrl+C to stop.")
         last_status, last_check = None, 0
         confirmed_at = None
         while self.io.rclpy.ok():
@@ -385,8 +386,8 @@ def run_manual(names, method, out, start_nav, *, sensor_only=False, dry_run=Fals
                map_name="custom", hardware_dqn=False):
     """Gazebo still supplies safety/benchmark truth. Never use it for the swap plan."""
     if hardware_dqn:
-        if dry_run or method != "dqn" or not real_names or len(names) != 2 or map_name not in MAPS:
-            raise ValueError("Hardware motion requires a two-robot DQN swap on a supported map")
+        if dry_run or method != "dqn" or not real_names or len(names) not in (2, 3) or map_name not in MAPS:
+            raise ValueError("Hardware motion requires a DQN swap of two or three robots on a supported map")
         sensor_only = True
     elif map_name != "custom" and not dry_run:
         raise ValueError("Official map supports localisation and preview only")
@@ -451,7 +452,9 @@ def run_manual(names, method, out, start_nav, *, sensor_only=False, dry_run=Fals
         controller = rx.Controller(grid, scenario, dispatch, use_delays=False, log=log, sensor_only=sensor_only,
                                    walls=[] if map_name == "official" else None)
         if hardware_dqn:
+            from marl_swap.real_dqn import EPISODE_LIMIT_S
             log.meta.update(namespaces=real_names, map_name=map_name)
+            controller.episode_limit_s = EPISODE_LIMIT_S
             dispatch.strict_barrier = True
         io.run(controller)
         result = rx.write_result(log, info, controller, out / "result.json")

@@ -29,7 +29,7 @@ def options(argv=None):
     parser.add_argument("--method", choices=("cbs_adg", "rule", "rule_detour", "dqn"), default="cbs_adg")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="localisation and preview only (default)")
-    mode.add_argument("--execute-dqn", action="store_true", help="supervised two-robot DQN on the selected map")
+    mode.add_argument("--execute-dqn", action="store_true", help="supervised DQN swap of two or three robots on the selected map")
     parser.add_argument("--localhost-only", action="store_true", help="for isolated tests with local sensor publishers")
     args = parser.parse_args(argv)
     if args.map not in MAPS:
@@ -39,9 +39,8 @@ def options(argv=None):
     if (len(args.robots) not in (2, 3) or len(set(args.robots)) != len(args.robots)
             or any(not re.fullmatch(r"tb_[A-Za-z0-9_]+", n) for n in args.robots)):
         parser.error("provide two or three distinct tb_ namespaces")
-    if args.execute_dqn and (args.method != "dqn"
-                             or len(args.robots) != 2 or args.localhost_only):
-        parser.error("--execute-dqn requires two robots and --method dqn on hardware")
+    if args.execute_dqn and (args.method != "dqn" or args.localhost_only):
+        parser.error("--execute-dqn requires --method dqn on hardware")
     return args
 
 

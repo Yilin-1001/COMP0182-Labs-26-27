@@ -1,9 +1,14 @@
-"""Supervised, wall-clock FollowPath execution for the two-robot DQN swap."""
+"""Supervised, wall-clock FollowPath execution for the two- or three-robot DQN swap."""
 import math
 import time
 
 from marl_swap import ros2_executor as rx
 from marl_swap.manual_swap import age_problem, running_problem
+
+# The executor's 516 s assumes the Gazebo speeds. At 0.06 m/s a step takes 12-14 s and a
+# three-robot swap 20-30 steps, so allow a whole 15 min arena slot.
+EPISODE_LIMIT_S = 900.0
+RECORDER = "rosbag2_recorder"  # bags/record.py also subscribes to cmd_vel; it is not a robot
 
 
 def checked_velocity(linear, angular):
@@ -55,7 +60,7 @@ class HardwareIO(rx.RosIO):
                 expected = int(armed) if key == "cmd_vel" else 1
                 if self.node.count_publishers(f"/{ns}/{key}") != expected:
                     raise RuntimeError(f"Unexpected publisher count on /{ns}/{key}")
-            if not self.node.count_subscribers(f"/{ns}/cmd_vel"):
+            if all(e.node_name == RECORDER for e in self.node.get_subscriptions_info_by_topic(f"/{ns}/cmd_vel")):
                 raise RuntimeError(f"{ns}: velocity subscriber missing")
             history = self.poses.history[name]
             stamp, _, _, variance = history[-1]
@@ -126,7 +131,7 @@ class HardwareIO(rx.RosIO):
                 self.forward(controller)
         except (RuntimeError, ValueError, KeyboardInterrupt) as error:
             reason = str(error) or "Operator interrupt"
-            print(f"Stopping both robots: {reason}", flush=True)
+            print(f"Stopping all robots: {reason}", flush=True)
             controller._estop(reason)
         finally:
             self.halt()

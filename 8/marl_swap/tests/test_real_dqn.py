@@ -11,8 +11,9 @@ def test_execution_opt_in():
     assert not options(BASE).execute_dqn
     assert options(BASE + ["--execute-dqn"]).execute_dqn
     assert options(BASE + ["--execute-dqn", "--map", "custom"]).map == "custom"
+    assert options(BASE + ["--execute-dqn", "--robots", "tb_a", "tb_b", "tb_c"]).execute_dqn
     for other in (["--dry-run"], ["--localhost-only"], ["--method", "rule"],
-                  ["--map", "unknown"], ["--robots", "tb_a", "tb_b", "tb_c"]):
+                  ["--map", "unknown"], ["--robots", "tb_a"], ["--robots", "tb_a", "tb_b", "tb_c", "tb_d"]):
         with pytest.raises(SystemExit):
             options(BASE + ["--execute-dqn"] + other)
 
@@ -96,10 +97,15 @@ def test_validate_uses_running_limits_and_fresh_feedback():
     io.now = lambda: 10.
     io.robots = {"B": "tb_116"}
     io.node = SimpleNamespace(count_publishers=lambda t: 0 if t == "/clock" else 1,
-                              count_subscribers=lambda t: 1)
+                              get_subscriptions_info_by_topic=lambda t: [SimpleNamespace(node_name=n) for n in listeners])
+    listeners = ["rosbag2_recorder", "turtlebot3_node"]
     history = deque([(9.9, (), 0., sample(5.33)[3])] * 3, maxlen=3)
     io.poses = SimpleNamespace(map_ok=True, history={"B": history}, scan_stamp={"B": 9.95})
     io.validate(True)
+    listeners.remove("turtlebot3_node")  # the bag recorder alone cannot drive the robot
+    with pytest.raises(RuntimeError, match="velocity subscriber missing"):
+        io.validate(True)
+    listeners.append("turtlebot3_node")
     history.extend([(9.9, (), 0., sample(8.5)[3])] * 3)
     with pytest.raises(RuntimeError, match="tb_116: high AMCL uncertainty"):
         io.validate(True)

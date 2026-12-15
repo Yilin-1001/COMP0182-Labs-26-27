@@ -375,6 +375,7 @@ class Controller:
         for n in self.robot:                     # already home: arrived at t = 0, as in 2D
             if tuple(scenario.starts[n]) == tuple(scenario.goals[n]):
                 self.robot[n].arrival = 0.0
+        self.episode_limit_s = EPISODE_LIMIT_S
         self.done, self.failure = False, None
         self.min_sep_m, self.min_wall_m = math.inf, math.inf
         self.violations, self.contacts, self.estops = 0, 0, 0
@@ -587,9 +588,9 @@ class Controller:
         if self.elapsed - self._last_progress >= NO_PROGRESS_S:
             self.done, self.failure = True, "no_progress"
             self.log.add(round(self.elapsed, 3), "no_progress", None, seconds=NO_PROGRESS_S)
-        elif self.elapsed >= EPISODE_LIMIT_S:
+        elif self.elapsed >= self.episode_limit_s:
             self.done, self.failure = True, "timeout"
-            self.log.add(round(self.elapsed, 3), "timeout", None, seconds=EPISODE_LIMIT_S)
+            self.log.add(round(self.elapsed, 3), "timeout", None, seconds=self.episode_limit_s)
 
     def metrics(self) -> dict:
         success = self.done and self.failure is None
