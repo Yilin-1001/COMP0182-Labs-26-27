@@ -1,5 +1,5 @@
 # staff assign each group's target
-target_fruit: banana
+target_fruit: strawberry
 marker_dictionary: DICT_4X4_50
 marker_id_to_fruit:
   7: banana
