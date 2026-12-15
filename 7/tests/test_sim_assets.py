@@ -69,7 +69,7 @@ class SimAssetTests(unittest.TestCase):
         self.assertEqual(sensor.findtext("update_rate"), "15")
         sdf, _ = assets.prepare_robot(STOCK_SDF, STOCK_URDF, "tb_alpha", camera_fps=8)
         self.assertEqual(ET.fromstring(sdf).find(".//sensor[@name='lab7_rgb']/update_rate").text, "8")
-        self.assertEqual(sensor.findtext("camera/image/width"), "640")
+        self.assertEqual(sensor.findtext("camera/image/width"), "720")
         self.assertEqual(sensor.findtext("camera/image/height"), "480")
         self.assertEqual(sensor.findtext("camera/image/format"), "R8G8B8")
         plugin = sensor.find("plugin")
@@ -79,7 +79,15 @@ class SimAssetTests(unittest.TestCase):
         self.assertIsNone(plugin.find("ros/parameters"))
         self.assertEqual(plugin.findtext("camera_name"), "camera")
         self.assertEqual(plugin.findtext("frame_name"), "tb_alpha/camera_optical_frame")
-        self.assertAlmostEqual(float(sensor.findtext("camera/horizontal_fov")), math.pi / 3)
+        self.assertAlmostEqual(math.degrees(float(sensor.findtext("camera/horizontal_fov"))), 34.78, places=2)
+        self.assertEqual(sensor.findtext("camera/distortion/{*}legacy_mode"), "false")
+        self.assertIn("camera/camera_info:=camera/gazebo_info",
+                      [el.text for el in plugin.findall("ros/remapping")])
+        for key, expected in zip(("fx", "fy", "cx", "cy"), (1149.521, 1151.127, 370.575, 259.113)):
+            self.assertAlmostEqual(float(sensor.findtext("camera/lens/intrinsics/" + key)), expected, places=3)
+        for key, expected in zip(("k1", "k2", "p1", "p2", "k3"),
+                                 (.139004, .226691, -.001694, .006378, -.777731)):
+            self.assertAlmostEqual(float(sensor.findtext("camera/distortion/" + key)), expected, places=6)
 
     def test_h264_camera_routes_ffmpeg_packets_to_video_encoded(self):
         import yaml

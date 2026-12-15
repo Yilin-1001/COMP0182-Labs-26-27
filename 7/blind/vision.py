@@ -166,8 +166,9 @@ class MarkerTrack:
     label: str | None
     observations: list = field(default_factory=list)
     max_keep: int = 200
-    max_distance: float = 3.5     # observations used by estimate()
-    max_view_deg: float = 60.0
+    max_distance: float = 2.8     # observations used by estimate()
+    max_view_deg: float = 45.0
+    min_distance: float = 0.38
 
     def add(self, obs: MarkerObservation):
         self.observations.append(obs)
@@ -181,12 +182,12 @@ class MarkerTrack:
         max_distance = self.max_distance if max_distance is None else max_distance
         max_view_deg = self.max_view_deg if max_view_deg is None else max_view_deg
         return [o for o in self.observations
-                if o.distance <= max_distance and o.view_angle_deg <= max_view_deg
+                if self.min_distance <= o.distance <= max_distance and o.view_angle_deg <= max_view_deg
                 and (o.still or not still_only)]
 
     def estimate(self, still_only=False):
         """(xy, facing, camera centroid, n) robust to outliers, or None."""
-        obs = self.good(still_only=still_only) or self.observations
+        obs = self.good(still_only=still_only)
         if not obs:
             return None
         xy = np.array([o.xy for o in obs])

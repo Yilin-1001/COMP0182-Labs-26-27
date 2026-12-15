@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 
 CAMERA_XYZ = (0.075, 0.0, 0.15)
 OPTICAL_RPY = (-math.pi / 2, 0.0, -math.pi / 2)
-CAMERA_HFOV = math.pi / 3
+CAMERA_PROFILES = Path(__file__).resolve().parents[1] / "config/camera_intrinsics_real.yaml"
 
 
 def numbers(values):
@@ -174,9 +174,26 @@ def prepare_robot(sdf_xml, urdf_xml, robot_name, *, camera_transport="raw", came
     child(sensor, "update_rate", numbers([float(camera_fps)]) if float(camera_fps) % 1 else int(camera_fps))
     child(sensor, "visualize", "false")
     camera = child(sensor, "camera")
-    child(camera, "horizontal_fov", numbers([CAMERA_HFOV]))
+    import yaml
+    profile = yaml.safe_load(CAMERA_PROFILES.read_text())["sim"]
+    width, height = profile["width"], profile["height"]
+    (fx, skew, cx), (_, fy, cy), _ = profile["K"]
+    # Gazebo checks this symmetric value against fx. The projection uses the full K below.
+    child(camera, "horizontal_fov", 2 * math.atan(width / (2 * fx)))
+    lens = child(camera, "lens")
+    child(lens, "type", "gnomonical")
+    intrinsics = child(lens, "intrinsics")
+    for key, value in zip(("fx", "fy", "cx", "cy", "s"), (fx, fy, cx, cy, skew)):
+        child(intrinsics, key, value)
+    distortion = child(camera, "distortion")
+    # Gazebo Classic defaults to texture coordinates rather than camera coordinates.
+    distortion.set("xmlns:ignition", "http://ignitionrobotics.org/schemas")
+    child(distortion, "ignition:legacy_mode", "false")
+    for key, value in zip(("k1", "k2", "p1", "p2", "k3"), profile["D"]):
+        child(distortion, key, value)
+    child(distortion, "center", numbers([cx / width, cy / height]))
     image = child(camera, "image")
-    for key, value in (("width", 640), ("height", 480), ("format", "R8G8B8")):
+    for key, value in (("width", width), ("height", height), ("format", "R8G8B8")):
         child(image, key, value)
 
     clip = child(camera, "clip")
@@ -191,7 +208,10 @@ def prepare_robot(sdf_xml, urdf_xml, robot_name, *, camera_transport="raw", came
     else:
         child(ros, "remapping", "camera/image_raw:=camera/video_raw")
 
+    child(ros, "remapping", "camera/camera_info:=camera/gazebo_info")
     child(plugin, "camera_name", "camera")
+    child(plugin, "cx", cx)
+    child(plugin, "cy", cy)
     child(plugin, "frame_name", f"{robot_name}/camera_optical_frame")
     # an optical frame is a coordinate convention, not another physical body
     optical = child(model, "frame", name="camera_optical_frame", attached_to="camera_link")

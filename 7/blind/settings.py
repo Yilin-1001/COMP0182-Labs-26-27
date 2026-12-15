@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from coverage import CoverageSettings
+from coverage import CAMERA_AHEAD_M, CoverageSettings
 from doors import DoorSettings
 
 HERE = Path(__file__).resolve().parent
@@ -40,11 +40,29 @@ def load(path) -> dict:
     return yaml.safe_load(Path(path).read_text())
 
 
+def for_robot(cfg: dict, robot: str, sim: bool) -> dict:
+    """Select the Gazebo lens or the named physical camera in either arena."""
+    profiles = load(LAB / "config/camera_intrinsics_real.yaml")
+    calibration = profiles["sim"] if sim else profiles.get(robot)
+    if calibration is None:
+        return cfg
+    fx, _, cx = calibration["K"][0]
+    hfov = math.atan(cx / fx) + math.atan((calibration["width"] - cx) / fx)
+    camera = dict(cfg["camera"], calibration=calibration, hfov_deg=math.degrees(hfov))
+    # Keep adjacent stationary views overlapping when the calibrated lens is narrower.
+    mission = cfg["mission"].copy()
+    usable_deg = camera["hfov_deg"] * cfg["coverage"]["fov_fraction"]
+    max_step = 360.0 / math.ceil(360.0 / usable_deg)
+    mission["start_spin_step_deg"] = min(mission.get("start_spin_step_deg", 90.0), max_step)
+    return dict(cfg, camera=camera, mission=mission)
+
+
 def coverage_settings(cfg: dict) -> CoverageSettings:
     c = cfg["coverage"]
     return CoverageSettings(
         hfov_rad=math.radians(cfg["camera"]["hfov_deg"]), fov_fraction=c["fov_fraction"],
-        max_range=c["max_range"], max_incidence_deg=c["max_incidence_deg"],
+        ray_step_deg=c.get("ray_step_deg", CoverageSettings.ray_step_deg), max_range=c["max_range"],
+        max_incidence_deg=c["max_incidence_deg"],
         candidate_spacing=c["candidate_spacing"], candidate_max_cost=c["candidate_max_cost"],
         unknown_weight=c["unknown_weight"], travel_weight=c["travel_weight"],
         min_gain=c["min_gain"], pocket_opening_radius=c["pocket_opening_radius"],
@@ -94,6 +112,22 @@ def profile_kwargs(cfg: dict) -> dict:
     r = cfg["room"]
     return dict(side_cap=r["side_cap"], sustain=r["door_sustain"], near_wall_t=r["near_wall_t"],
                 width_jump=r["width_jump"], back_window=tuple(r["back_window"]))
+
+
+def revisit_samples(coverage):
+    """Base-to-sign radii and front-first angles for a camera aimed at the sign."""
+    near = coverage["min_range"] + CAMERA_AHEAD_M
+    far = coverage["max_range"]
+    # Keep the preferred order, with a reachable near option for small rooms.
+    radii = [d for d in (0.9, 0.7, 0.5, 1.1, 1.4) if near <= d <= far]
+    if near <= far and near not in radii:
+        radii.append(near)
+    limit = coverage["max_incidence_deg"]
+    angles = [0.0]
+    for i in range(1, math.ceil(limit / 10) + 1):
+        angle = min(10 * i, limit)
+        angles.extend((angle, -angle))
+    return radii, angles
 
 
 def view_kwargs(cfg: dict, exclude=()) -> dict:

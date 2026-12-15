@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
-"""Check the decoder's sign distances against a tape measure; suggest camera.hfov_deg.
+"""Compare median sign depth with the measured lens-to-sign distance.
 
-The real robot publishes no camera_info, so camera_decoder.py solves PnP with an ideal
-pinhole from camera.hfov_deg. If that angle is wrong every distance is off by the same
-factor, signs land in front of or behind their walls, and the entrance poses built from
-them are wrong. Put a sign straight in front of the camera, facing it, measure the
-distance from the lens to the sign, and run (with make decode running):
+Face a sign directly towards the camera and run this in the same REAL environment
+as make decode. Only cameras using the HFOV fallback get a tuning suggestion.
 
-    source .env && python3 scripts/check_camera_range.py --distance 1.00
-
-It prints the decoder's median distance per sign and the hfov_deg that makes it match.
-Repeat at two distances (e.g. 0.6 and 1.2 m); the suggestions should agree. If they do
-not, the sign size (markers.black_square_m) is wrong rather than the angle.
+    python3 scripts/check_camera_range.py --distance 1.00
 """
 
 import argparse
@@ -25,10 +18,11 @@ import time
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
-import yaml
 from aruco_opencv_msgs.msg import ArucoDetection
 
 LAB = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(LAB / "blind"))
+import settings  # noqa: E402
 
 
 def main():
@@ -40,7 +34,8 @@ def main():
     args = parser.parse_args()
     if not args.robot_name:
         sys.exit("--robot-name or ROBOT_NAME is needed")
-    hfov = math.radians(float(yaml.safe_load(Path(args.config).read_text())["camera"]["hfov_deg"]))
+    camera = settings.for_robot(settings.load(args.config), args.robot_name, sim=False)["camera"]
+    hfov = math.radians(camera["hfov_deg"])
 
     rclpy.init()
     node = Node("check_camera_range")
@@ -60,17 +55,18 @@ def main():
     node.destroy_node()
     rclpy.shutdown()
 
-    print(f"{frames[0]} frames on {topic} in {args.seconds:.0f} s; decoder assumes hfov_deg {math.degrees(hfov):.1f}")
+    print(f"{frames[0]} frames on {topic} in {args.seconds:.0f} s; configured HFOV {math.degrees(hfov):.2f} deg")
     if not frames[0]:
         sys.exit("no frames: is make decode running (and .env sourced)?")
     if not ranges:
         sys.exit("no sign in view")
     for mid, zs in sorted(ranges.items()):
         z = statistics.median(zs)
-        # PnP distance scales with the focal length: z_true / z_est = f_true / f_assumed
-        suggested = math.degrees(2 * math.atan(math.tan(hfov / 2) * z / args.distance))
         print(f"  id {mid}: {len(zs)} frames, decoder distance {z:.3f} m vs measured {args.distance:.3f} m "
-              f"({100 * (z / args.distance - 1):+.0f}%) -> hfov_deg {suggested:.1f}")
+              f"({100 * (z / args.distance - 1):+.0f}%)")
+        if "calibration" not in camera:
+            suggested = math.degrees(2 * math.atan(math.tan(hfov / 2) * z / args.distance))
+            print(f"    suggested fallback hfov_deg {suggested:.1f}")
 
 
 if __name__ == "__main__":

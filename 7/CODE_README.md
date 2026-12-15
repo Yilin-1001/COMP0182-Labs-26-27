@@ -1,5 +1,53 @@
 # Lab 7
 
+## Camera calibration
+
+Both SIM arenas use the `sim` profile in `config/camera_intrinsics_real.yaml`.
+It shares the 720 × 480 calibration of tb_111 through a YAML alias. REAL selects
+the profile by robot name. Changing the SIM namespace does not change the lens.
+
+Gazebo renders with the full camera matrix and distortion coefficients.
+`scripts/sim_camera_info.py` preserves the Gazebo header and publishes the
+calibrated matrices on `camera/camera_info` because the Gazebo Classic plugin
+reports one focal length for both axes. The decoder and blind search read the
+same profile at startup. Restart SIM, decode and blind after calibration changes.
+
+## Reading distances and angles
+
+The calibrated lens has a horizontal half-angle of about 17.4°. NBV uses
+the central 72% of the image angle in the real-size arena and 74% in practice.
+The final heading check allows 0.16 rad (9.2°). A successful pose check still
+requires fresh marker readings for confirmation.
+
+The 45° incidence limit measures the angle from the marker normal to the
+camera. Entrance candidates stay within 20° of that normal and aim at the sign.
+The camera-to-marker range is 0.38–2.8 m in the real-size arena and 0.45–2.9 m
+in practice. These are planning and observation filters. Lens calibration alone
+does not measure the distance at which the detector can read a sign.
+
+Door offsets are measured from the door line to the robot base. For example,
+the real-size 0.26 m offset and 0.78 m sign depth give a head-on lens distance
+of 0.26 + 0.78 − 0.075 = 0.965 m. Only visible rays count towards wall coverage.
+Uncalibrated robots retain the legacy 60° fallback until a profile is added.
+
+## Next best view
+
+The real-size simulation and REAL read `blind/config_real.yaml`. The larger
+practice arena reads `blind/config.yaml`. Set `BLIND_CONFIG` only when testing
+an override. Restart `make blind` to reload search settings.
+
+The planner divides weighted gain by `1 + travel_weight * distance_m`.
+The door and fallback views count unknown space with `unknown_weight`.
+Only the fallback search adds `pocket_wall_weight` for room walls.
+Gain thresholds count rays, so tune them together with `coverage.ray_step_deg`
+and `coverage.fov_fraction`. The latter also limits the initial scan increment.
+At the calibrated HFOV of 34.78°, the real-size arena uses 15 steps of 24°
+and practice uses 14 steps of about 25.71°.
+
+Run the growing-map check with `ARENA=real python3 blind/tests/test_offline.py SearchTests.test_search_with_a_growing_map`.
+Repeat with `ARENA=practice` to check the larger map. The test estimates travel
+from straight-line segments between poses and assumes ideal localization.
+
 ## File tree
 
 ```text

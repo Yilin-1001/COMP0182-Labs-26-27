@@ -1,0 +1,13 @@
+# Shared physical and Gazebo camera calibration. ChArUco, 2026-12-15, 31 views, RMS 0.181 px.
+# D order for OpenCV plumb_bob is k1, k2, p1, p2, k3.
+tb_111: &tb_111
+  width: 720
+  height: 480
+  K:
+    - [1149.5213660170753, 0.0, 370.5747272607972]
+    - [0.0, 1151.1271133428086, 259.11266827159653]
+    - [0.0, 0.0, 1.0]
+  D: [0.1390039889636858, 0.22669073251298183, -0.0016940979263102333, 0.0063776058164868475, -0.7777310938839225]
+
+# Both Gazebo arenas use this lens regardless of the simulated namespace.
+sim: *tb_111

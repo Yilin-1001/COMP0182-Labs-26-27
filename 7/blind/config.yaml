@@ -4,29 +4,30 @@
 camera:
   detections_topic: camera/aruco_detections  # ArUco poses per frame from `make decode` (no image)
   camera_info_topic: camera/camera_info  # Gazebo publishes this in SIM (read by the decoder)
-  hfov_deg: 60.0                         # decoder: used only if no camera_info arrives
+  hfov_deg: 60.0                         # legacy uncalibrated 60 deg cameras only. SIM and tb_111 use calibrated K
   marker_side_m: null                    # decoder solvePnP; null: black_square_m from the task file
   still_linear_mps: 0.03                 # robot counts as stopped below these
   still_angular_radps: 0.15
   coverage_max_turn_radps: 0.6           # no coverage marks while turning faster
 
-coverage:                                # camera-aware search
-  max_range: 3.0                         # a sign counts as readable up to this range
-  max_incidence_deg: 50.0                # and at most this far off frontal
-  fov_fraction: 0.8
-  candidate_spacing: 0.20
-  candidate_max_cost: 45                 # 0..98 Nav2 cost: >= ~0.41 m from walls
-  pocket_opening_radius: 0.6             # (scale) > half a door, < half the corridor
-  pocket_wall_weight: 3.0
-  unknown_weight: 0.3
-  travel_weight: 0.5
-  min_gain: 2.0                          # safety net: smallest useful view (rays)
-  room_look_min_gain: 8.0                # a room is worth a look if this much is unseen
-  room_min_area: 0.5                     # (scale) m^2; smaller pockets are not rooms
-  room_match_radius: 0.8                 # (scale) same room across map updates
-  pocket_min_area: 0.15                  # (scale) m^2; smaller pockets are slivers and dropped
-  blacklist_radius: 0.35                 # (scale) no stop this close to one that failed
-  min_range: 0.25                        # walls nearer than this do not count as seen
+coverage:                                # next-best-view selection
+  max_range: 2.9                         # camera-to-wall distance in metres
+  min_range: 0.45
+  max_incidence_deg: 45.0                # angle from the wall normal
+  fov_fraction: 0.74                     # central share used for scoring and marking
+  ray_step_deg: 1.5                      # angular sampling for view scores
+  candidate_spacing: 0.15                # three 0.05 m map cells
+  candidate_max_cost: 42                 # Nav2 cost, 0..98
+  pocket_opening_radius: 0.65            # separates room floors from the corridor (m)
+  pocket_wall_weight: 3.5
+  unknown_weight: 0.42
+  travel_weight: 0.4                     # per metre
+  min_gain: 3.0                          # minimum weighted rays for a fallback view
+  room_look_min_gain: 6.0                # unseen rays for a pocket view
+  room_min_area: 0.6                     # m^2
+  room_match_radius: 0.7                 # same room across map updates (m)
+  pocket_min_area: 0.18                  # m^2
+  blacklist_radius: 0.3                  # exclude failed stops within this distance (m)
 
 doors:                                   # door-midpoint room looks (blind/doors.py)
   min_width: 0.6                         # (scale) jamb to jamb, wall-cell centres; doorways are 1.0 m
@@ -40,16 +41,15 @@ doors:                                   # door-midpoint room looks (blind/doors
   depth_margin: 0.6                      # (scale) both sides open: the corridor reaches this much further
   area_ratio: 2.0                        # both sides closed: the room is this much smaller
   room_min_depth: 0.5                    # (scale) cut-off corner, not a door: walls this close behind the line, or less floor than this squared
-  min_gain: 2.0                          # look through a door unless its room is all seen (rays); a
-                                         # room look needs room_look_min_gain (8): one look per door is cheap
-  view_distances: [0.7, 0.9, 0.5, 1.1]   # (scale) stop on the door normal, corridor side
-  match_radius: 0.5                      # (scale) same door across map updates
+  min_gain: 2.5                          # weighted rays through a doorway
+  view_distances: [0.72, 0.86, 0.62, 1.0, 0.52]  # corridor-side offsets in preference order (m)
+  match_radius: 0.45                     # same door across map updates (m)
 
 vision:                                  # which PnP observations count
-  sighted_max_distance: 4.0              # a sign is "sighted" (go and confirm it) within this range
-  sighted_max_view_deg: 75.0             # and at most this far off frontal
-  estimate_max_distance: 3.5             # observations used for the sign's position and facing
-  estimate_max_view_deg: 60.0
+  sighted_max_distance: 2.9              # a sign is "sighted" (go and confirm it) within this range
+  sighted_max_view_deg: 45.0             # and at most this far off frontal
+  estimate_max_distance: 2.9             # observations used for the sign's position and facing
+  estimate_max_view_deg: 45.0
   wall_facing_agree_deg: 35.0            # use the map's wall normal as facing if it agrees with PnP
 
 room:
@@ -61,9 +61,9 @@ room:
   outside_margin: 0.45                   # entrance stop: this far outside the door line
   min_outside: 0.30
   max_outside: 1.00
-  max_view_angle_deg: 20.0
+  max_view_angle_deg: 20.0              # off the sign normal. The robot aims at the sign.
   view_min_distance: 0.8                 # (scale) entrance stop: distance from the sign
-  view_max_distance: 3.0
+  view_max_distance: 2.9
   view_max_lateral: 0.30                 # (scale) entrance stop: offset from the room axis
   view_max_cost: 45
   back_clearance: 0.45                   # parking: robot centre from the back wall
@@ -97,4 +97,4 @@ mission:
   confirm_timeout_s: 10
   require_all_markers: true              # read every sign before parking
   position_tolerance_m: 0.25
-  heading_tolerance_rad: 0.35
+  heading_tolerance_rad: 0.16

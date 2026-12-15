@@ -22,20 +22,20 @@ sys.path[:0] = [str(LAB / "blind"), str(LAB / "scripts")]
 
 from arenas import arena_files, arena_name  # noqa: E402
 from escape import choose_twist, footprint_clearance  # noqa: E402
-from coverage import CameraCoverage, CoverageSettings, next_room_look, split_free  # noqa: E402
+from coverage import CAMERA_AHEAD_M, CameraCoverage, CoverageSettings, camera_xy, next_room_look, split_free  # noqa: E402
 from doors import detect_doors, next_door_look  # noqa: E402
 from grid import Grid, escape_target, inflate, line_of_sight, on_wall, passable, wall_facing  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 import settings  # noqa: E402
 import spawn  # noqa: E402
-from sim_assets import add_markers, arena_pose_to_world, load_task  # noqa: E402
-from vision import (default_intrinsics, make_detector, matrix_quaternion, observe,  # noqa: E402
+from sim_assets import CAMERA_XYZ, add_markers, arena_pose_to_world, load_task  # noqa: E402
+from vision import (MarkerObservation, MarkerTrack, default_intrinsics, make_detector, matrix_quaternion, observe,  # noqa: E402
                     observe_pose, quaternion_matrix)
 
 ARENA = arena_name(os.environ.get("ARENA", ""))
 FILES = arena_files(ARENA)
 CONFIG_FILE = settings.config_path(ARENA, os.environ.get("BLIND_CONFIG", ""))
-CFG = settings.load(CONFIG_FILE)
+CFG = settings.for_robot(settings.load(CONFIG_FILE), "tb_test", sim=True)
 TUNING = settings.load(settings.nav_tuning_path(ARENA))
 
 
@@ -183,6 +183,79 @@ class GeometryTests(unittest.TestCase):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_reading_limits_and_camera_mount(self):
+        mount = settings.load(LAB / "config/camera_mount_real.yaml")
+        self.assertEqual(tuple(mount["xyz_m"]), CAMERA_XYZ)
+        self.assertEqual(mount["rpy_deg"], [0, 0, 0])
+        self.assertEqual(CAMERA_AHEAD_M, CAMERA_XYZ[0])
+        s, room, vision = SimArena.coverage, CFG["room"], CFG["vision"]
+        tolerance = CFG["mission"]["heading_tolerance_rad"]
+        self.assertLess(tolerance, 0.5 * s.hfov_rad * s.fov_fraction)
+        self.assertGreaterEqual(tolerance, TUNING["goal_heading_tolerance_rad"])
+        for stage in ("sighted", "estimate"):
+            self.assertEqual(vision[stage + "_max_distance"], s.max_range)
+            self.assertEqual(vision[stage + "_max_view_deg"], s.max_incidence_deg)
+        self.assertGreaterEqual(room["view_min_distance"], s.min_range + CAMERA_AHEAD_M)
+        self.assertLessEqual(room["view_min_distance"], room["fallback_view_distance"])
+        self.assertLessEqual(room["fallback_view_distance"], room["view_max_distance"])
+        self.assertLessEqual(room["view_max_distance"], s.max_range)
+        self.assertLessEqual(room["max_view_angle_deg"], s.max_incidence_deg)
+        for station in SimArena.markers():
+            for offset in SimArena.doors.view_distances:
+                distance = SimArena.door(station) + offset - CAMERA_AHEAD_M
+                self.assertTrue(s.min_range <= distance <= s.max_range)
+
+    def test_revisit_candidates_respect_camera_limits(self):
+        s = SimArena.coverage
+        radii, angles = settings.revisit_samples(CFG["coverage"])
+        self.assertTrue(radii)
+        self.assertTrue(all(s.min_range + CAMERA_AHEAD_M <= d <= s.max_range for d in radii))
+        self.assertEqual(angles[0], 0)
+        self.assertEqual(max(map(abs, angles)), s.max_incidence_deg)
+        self.assertEqual(set(angles), {-a for a in angles})
+        radii, angles = settings.revisit_samples(dict(CFG["coverage"], min_range=1.5,
+                                                     max_range=1.7, max_incidence_deg=23))
+        self.assertEqual(radii, [1.5 + CAMERA_AHEAD_M])
+        self.assertEqual(max(map(abs, angles)), 23)
+
+    def test_lens_distance_bearing_and_incidence(self):
+        grid = Grid(np.zeros((200, 200), dtype=np.int16), 0.05, -5, -5)
+        s = SimArena.coverage
+        def visible(distance, bearing=0.0, incidence=0.0):
+            marker = np.array([CAMERA_AHEAD_M + distance * math.cos(bearing), distance * math.sin(bearing)])
+            facing = -np.array([math.cos(bearing + incidence), math.sin(bearing + incidence)])
+            return simulated_detection(grid, (0, 0, 0), marker, facing)
+        self.assertFalse(visible(s.min_range - 0.01))
+        self.assertTrue(visible(s.min_range + 0.01))
+        self.assertTrue(visible(s.max_range - 0.01))
+        self.assertFalse(visible(s.max_range + 0.01))
+        half = s.hfov_rad * s.fov_fraction / 2
+        self.assertTrue(visible(1.0, half - 0.01))
+        self.assertFalse(visible(1.0, half + 0.01))
+        self.assertTrue(visible(1.0, incidence=math.radians(s.max_incidence_deg)))
+        self.assertFalse(visible(1.0, incidence=math.radians(s.max_incidence_deg + 1)))
+
+    def test_track_rejects_out_of_range_observations_even_without_alternatives(self):
+        s = SimArena.coverage
+        track = MarkerTrack(1, None, min_distance=s.min_range, max_distance=s.max_range,
+                            max_view_deg=s.max_incidence_deg)
+        for distance, angle in [(s.min_range - .01, 0), (s.max_range + .01, 0),
+                                (1, s.max_incidence_deg + 1)]:
+            track.add(MarkerObservation(1, np.ones(2), np.ones(2), np.zeros(2), distance, angle, 0, True))
+        self.assertIsNone(track.estimate())
+        track.add(MarkerObservation(2, np.ones(2), np.ones(2), np.zeros(2), 1, 0, 0, False))
+        self.assertEqual(track.estimate()[3], 1)
+        self.assertIsNone(track.estimate(still_only=True))
+
+    def test_nbv_sampling_and_gain_thresholds(self):
+        s = SimArena.coverage
+        self.assertEqual(s.ray_step_deg, CFG["coverage"].get("ray_step_deg", CoverageSettings.ray_step_deg))
+        self.assertAlmostEqual(360 / s.ray_step_deg, round(360 / s.ray_step_deg))
+        rays = round(math.degrees(s.hfov_rad) * s.fov_fraction / s.ray_step_deg)
+        self.assertGreaterEqual(rays, s.room_look_min_gain)
+        self.assertGreaterEqual(rays * s.unknown_weight, max(s.min_gain, SimArena.doors.min_gain))
+        self.assertLess(s.min_range, s.max_range)
+
     def test_room_interiors_are_pockets_and_observation_poses_are_outside(self):
         """A narrow door must not merge even a wide room into the corridor."""
         grid, s = SimArena.grid, SimArena.coverage
@@ -289,6 +362,37 @@ class DecoderInterfaceTests(unittest.TestCase):
         f = 320 / math.tan(math.radians(30))
         self.assertAlmostEqual(float(t[2]), 0.1 * 120 / 120 * f / 120, delta=0.03)
         self.assertGreater(float(-R[:, 2] @ (t / np.linalg.norm(t))), 0.95)  # the sign faces the camera
+
+    def test_real_camera_calibration_is_scoped_and_shared(self):
+        from camera_decoder import FeatureExtractor
+        cfg = settings.load(settings.config_path("real"))
+        real = settings.for_robot(cfg, "tb_111", False)
+        self.assertAlmostEqual(math.degrees(settings.coverage_settings(real).hfov_rad), 34.78, places=2)
+        self.assertAlmostEqual(real["mission"]["start_spin_step_deg"], 360 / 15)
+        self.assertEqual(cfg["mission"]["start_spin_step_deg"], 45)
+        for arena in ("practice", "real"):
+            sim = settings.for_robot(settings.load(settings.config_path(arena)), "tb_test", True)
+            self.assertEqual(sim["camera"]["calibration"], real["camera"]["calibration"])
+            self.assertEqual(sim["camera"]["hfov_deg"], real["camera"]["hfov_deg"])
+            step = sim["mission"]["start_spin_step_deg"]
+            self.assertLessEqual(step, sim["camera"]["hfov_deg"] * sim["coverage"]["fov_fraction"])
+            if arena == "real":
+                self.assertEqual(settings.coverage_settings(sim), settings.coverage_settings(real))
+                self.assertEqual(settings.door_settings(sim), settings.door_settings(real))
+        other = settings.for_robot(cfg, "tb_116", False)["camera"]
+        self.assertNotIn("calibration", other)
+        self.assertEqual(other["hfov_deg"], 60.0)
+
+        extractor = FeatureExtractor(self.side, "DICT_4X4_50", math.radians(60),
+                                     calibration=real["camera"]["calibration"])
+        extractor.set_camera_info([1.0] * 9, [])
+        extractor.markers(np.zeros((480, 720), np.uint8))
+        np.testing.assert_allclose(extractor.camera_matrix,
+                                   [[1149.52, 0, 370.57], [0, 1151.13, 259.11], [0, 0, 1]], atol=.005)
+        np.testing.assert_allclose(extractor.dist_coeffs,
+                                   [.139004, .226691, -.001694, .006378, -.777731], atol=1e-6)
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            extractor.markers(np.zeros((480, 640), np.uint8))
 
     def test_empty_frame_is_still_a_frame(self):
         self.assertEqual(self.extractor.markers(np.full((480, 640), 255, np.uint8)), [])
@@ -439,16 +543,19 @@ class SpawnTests(unittest.TestCase):
             self.assertEqual(rooms_left_to_right(rotated), ["B1", "B2", "B3"], angle)
 
 
-def simulated_detection(grid, pose, marker, facing, *, hfov=math.pi / 3,
-                        max_range=3.0, max_view_deg=60.0):
-    """A generous stand-in for the camera: in view, in range, unobstructed, frontal enough."""
-    x, y, yaw = pose
-    d = marker - np.array([x, y])
+def simulated_detection(grid, pose, marker, facing, *, coverage=None):
+    """Test range, camera bearing and incidence independently from the lens centre."""
+    s = SimArena.coverage if coverage is None else coverage
+    origin = camera_xy(*pose)
+    d = marker - np.asarray(origin)
     dist = float(np.linalg.norm(d))
-    bearing = wrap(math.atan2(d[1], d[0]) - yaw)
-    view = math.degrees(math.acos(np.clip(np.dot(-d / dist, facing), -1, 1)))
-    return (dist <= max_range and abs(bearing) <= 0.5 * hfov - math.radians(5)
-            and view <= max_view_deg and line_of_sight(grid, (x, y), marker))
+    if not s.min_range <= dist <= s.max_range:
+        return False
+    bearing = wrap(math.atan2(d[1], d[0]) - pose[2])
+    frontal = float(np.dot(-d / dist, facing))
+    return (abs(bearing) <= 0.5 * s.hfov_rad * s.fov_fraction
+            and frontal >= math.cos(math.radians(s.max_incidence_deg)) - 1e-12
+            and line_of_sight(grid, origin, marker))
 
 
 class LiveMap:
@@ -528,7 +635,7 @@ class SearchTests(unittest.TestCase):
 
         def look(pose):
             live.scan(pose[0], pose[1])
-            coverage.mark(live.grid, *pose)
+            coverage.mark(live.grid, *camera_xy(*pose), pose[2])
             new = False
             for mid, (_, m, n) in markers.items():
                 if mid not in sighted and simulated_detection(truth, pose, m, n):
@@ -567,8 +674,9 @@ class SearchTests(unittest.TestCase):
             state["pose"] = stop
             return stop
 
-        for k in range(12):  # start: a full spin
-            look((start[0], start[1], start[2] + k * math.pi / 6))
+        steps = round(360 / CFG["mission"]["start_spin_step_deg"])
+        for k in range(1, steps + 1):
+            look((start[0], start[1], start[2] + k * 2 * math.pi / steps))
         failed, inspected, exited = set(), [], []
         state["exits"] = []
         while len(confirmed) < len(markers) and len(stops) < max_stops:

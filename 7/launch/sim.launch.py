@@ -11,6 +11,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
+    ExecuteProcess,
     IncludeLaunchDescription,
     OpaqueFunction,
     RegisterEventHandler,
@@ -90,6 +91,10 @@ def _launch_nodes(context):
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(gazebo_ros / "launch/gzclient.launch.py")),
             condition=IfCondition(LaunchConfiguration("gui")),
+        ),
+        ExecuteProcess(
+            cmd=["python3", str(lab_dir / "scripts/sim_camera_info.py"), name],
+            output="screen",
         ),
         Node(
             package="gazebo_ros",

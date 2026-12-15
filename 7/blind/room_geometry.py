@@ -169,7 +169,7 @@ def _pose_facing(point, target):
 def view_pose(grid: Grid, costmap: Grid, profile: RoomProfile, *,
               outside_margin: float = 0.45, min_outside: float = 0.30,
               max_outside: float = 1.0, min_distance: float = 0.8,
-              max_distance: float = 3.0, max_view_angle_deg: float = 20.0,
+              max_distance: float = 2.8, max_view_angle_deg: float = 20.0,
               max_cost: int = 45, fallback_distance: float = 2.0, exclude=None,
               max_lateral: float = 0.30, lateral_step: float = 0.10):
     """Entrance stop: on the room axis just outside the door, facing the sign.
@@ -188,6 +188,8 @@ def view_pose(grid: Grid, costmap: Grid, profile: RoomProfile, *,
     best = None
     for d in np.arange(lo, hi + 1e-9, 0.05):
         for e in _lateral_offsets(max_lateral, lateral_step):
+            if math.hypot(d, e) > max_distance + 1e-9:
+                continue
             if math.degrees(math.atan2(abs(e), d)) > max_view_angle_deg:
                 continue
             p = profile.point(d, e)

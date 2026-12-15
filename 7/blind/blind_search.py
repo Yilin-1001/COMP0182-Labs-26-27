@@ -104,13 +104,14 @@ class MissionError(RuntimeError):
 class BlindSearch(Node):
     def __init__(self, cfg: dict, arena: str = "practice", config_file: Path = HERE / "config.yaml"):
         super().__init__("lab7_blind_search")
-        self.cfg = cfg
         self.arena = arena_name(arena)
         self.config_file = config_file
         self.robot = self.declare_parameter("robot_name", "").value
         if not self.robot.startswith("tb_"):
             raise ValueError("Set robot_name to the full tb_<NAME> namespace")
         sim = self.get_parameter("use_sim_time").value
+        self.cfg = cfg = settings.for_robot(cfg, self.robot, sim)
+        self.get_logger().info(f"Search camera HFOV {cfg['camera']['hfov_deg']:.2f} deg")
         self.base_frame = f"{self.robot}/base_footprint"
         tuning = settings.load(settings.nav_tuning_path(self.arena))
         # controller footprint around base_footprint (front, rear, half width), for the escape
@@ -201,29 +202,35 @@ class BlindSearch(Node):
         stamp_ns = Time.from_msg(msg.header.stamp).nanoseconds
         still = self.is_still()
         markers = [m for m in msg.markers if int(m.marker_id) in self.key]
-        detected = [int(m.marker_id) for m in markers]
+        detected = set()
         try:
             tf = self.tf_buffer.lookup_transform("map", msg.header.frame_id, msg.header.stamp,
                                                  timeout=Duration(seconds=0.15))
         except TransformException:
-            tf = None
+            with self.lock:
+                self.frames.append(Frame(stamp_ns, frozenset(), still))
+            return
+        q, p = tf.transform.rotation, tf.transform.translation
+        R = quaternion_matrix(q.x, q.y, q.z, q.w)
+        t = np.array([p.x, p.y, p.z])
+        v = self.cfg["vision"]
+        near = self.cfg["coverage"]["min_range"]
+        for m in markers:
+            o, p_cam = m.pose.orientation, m.pose.position
+            obs = observe_pose(quaternion_matrix(o.x, o.y, o.z, o.w), (p_cam.x, p_cam.y, p_cam.z),
+                               R, t, stamp_ns, still)
+            if (obs is not None and near <= obs.distance <= v["sighted_max_distance"]
+                    and obs.view_angle_deg <= v["sighted_max_view_deg"]):
+                mid = int(m.marker_id)
+                detected.add(mid)
+                with self.lock:
+                    self.tracks[mid].add(obs)
+        # Confirmation streaks and revisits must not count rejected PnP readings.
         with self.lock:
             self.frames.append(Frame(stamp_ns, frozenset(detected), still))
             for mid in detected:
                 self.last_seen_ns[mid] = stamp_ns
             grid = self.grid
-        if tf is None:
-            return
-        q, p = tf.transform.rotation, tf.transform.translation
-        R = quaternion_matrix(q.x, q.y, q.z, q.w)
-        t = np.array([p.x, p.y, p.z])
-        for m in markers:
-            o, p_cam = m.pose.orientation, m.pose.position
-            obs = observe_pose(quaternion_matrix(o.x, o.y, o.z, o.w), (p_cam.x, p_cam.y, p_cam.z),
-                               R, t, stamp_ns, still)
-            if obs is not None:
-                with self.lock:
-                    self.tracks[int(m.marker_id)].add(obs)
         if grid is not None and abs(self.twist[1]) < self.cfg["camera"]["coverage_max_turn_radps"]:
             cam_yaw = math.atan2(R[1, 2], R[0, 2])  # optical z axis = viewing direction
             with self.lock:
@@ -254,7 +261,7 @@ class BlindSearch(Node):
     def new_track(self, mid, label, observations=()):
         v = self.cfg["vision"]
         return MarkerTrack(mid, label, list(observations), max_distance=v["estimate_max_distance"],
-                           max_view_deg=v["estimate_max_view_deg"])
+                           max_view_deg=v["estimate_max_view_deg"], min_distance=self.cfg["coverage"]["min_range"])
 
     def confirmed(self, mid) -> bool:
         return mid in self.entrances
@@ -275,7 +282,9 @@ class BlindSearch(Node):
             return None
         x, y, _ = self.robot_pose()
         with self.lock:
-            return min(candidates, key=lambda mid: float(np.hypot(*(self.tracks[mid].estimate()[0] - (x, y)))))
+            estimates = {mid: self.tracks[mid].estimate() for mid in candidates}
+            return min((mid for mid in candidates if estimates[mid] is not None),
+                       key=lambda mid: math.hypot(*(estimates[mid][0] - (x, y))), default=None)
 
     def _deferral_over(self, mid):
         """A deferred sign is tried again once seen 10 more times and from the next stop.
@@ -579,7 +588,7 @@ class BlindSearch(Node):
             if since_ns is not None:
                 fresh = self.new_track(mid, track.label, [o for o in track.observations
                                                        if o.stamp_ns >= since_ns and o.still])
-                if len(fresh.observations) >= 3:
+                if len(fresh.good()) >= 3:
                     est = fresh.estimate()
             est = est or track.estimate()
         if est is None:
@@ -885,13 +894,17 @@ class BlindSearch(Node):
         reads at once: re-sending the goal there means a Spin for the small heading error,
         which a cramped spot by a wall rejects. It drives back only if it has moved away."""
         label = self.key[mid]
-        x, y, _ = self.robot_pose()
-        if math.hypot(pose[0] - x, pose[1] - y) > self.cfg["mission"]["position_tolerance_m"]:
+        x, y, yaw = self.robot_pose()
+        mission = self.cfg["mission"]
+        if (math.hypot(pose[0] - x, pose[1] - y) > mission["position_tolerance_m"]
+                or abs(wrap(yaw - pose[2])) > mission["heading_tolerance_rad"]):
             if self.move_to_view(pose, f"{label} look") != "succeeded":
                 self.get_logger().warning(f"REVISIT {label}: could not get back to the look pose")
                 return False
         self.stop_robot()
-        measured = self.robot_pose()
+        measured = self.arrived(*pose)
+        if measured is None:
+            return False
         stamps = self.confirm_reading(mid)
         if stamps is None:
             self.get_logger().warning(f"REVISIT {label}: no 3 fresh frames at the look pose")
@@ -913,13 +926,13 @@ class BlindSearch(Node):
                  f"{measured[2]:.2f}), no door view; frames {stamps}")
         return True
 
-    def sign_look_pose(self, mid, distances=(0.9, 0.7, 0.5, 1.1, 0.4, 1.4), max_off_deg=50.0):
+    def sign_look_pose(self, mid):
         """A reachable pose facing a sign from in front of it, with a clear line of sight.
 
-        Tries distances along the sign's facing first, then up to max_off_deg either side;
-        the pose must be passable in the global costmap (the A* accepts it), 4-connected to
+        Tries distances along the sign's facing first, then within the incidence limit on either side.
+        The pose must be passable in the global costmap (the A* accepts it), 4-connected to
         the robot, and see the sign over mapped free floor (an unmapped cell may be a wall the
-        LiDAR has not seen). 0.4-0.5 m suit narrow rooms. None if there is none.
+        LiDAR has not seen).
         """
         grid, costmap, _ = self.snapshot()
         if grid is None or costmap is None:
@@ -931,7 +944,7 @@ class BlindSearch(Node):
         x, y, _ = self.robot_pose()
         reach = reachable_mask(costmap, x, y)
         base = math.atan2(facing[1], facing[0])
-        offsets = [0.0] + [sign * d for d in range(10, int(max_off_deg) + 1, 10) for sign in (1, -1)]
+        distances, offsets = settings.revisit_samples(self.cfg["coverage"])
         for off in offsets:
             for d in distances:
                 a = base + math.radians(off)

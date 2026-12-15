@@ -28,6 +28,7 @@ import math
 import cv2
 import numpy as np
 
+from coverage import camera_xy
 from grid import Grid, cast_rays, line_of_sight, reachable_mask
 
 
@@ -46,10 +47,10 @@ class DoorSettings:
     area_ratio: float = 2.0         # both sides closed: the room side must be this much smaller
     room_min_area: float = 0.2      # m^2: a closed room side smaller than this is a niche
     room_min_depth: float = 0.25    # m: walls this close behind the line, or less room floor than its square: a corner
-    view_distances: tuple = (0.35, 0.45, 0.25, 0.55)  # corridor-side stop from M, tried in order
+    view_distances: tuple = (0.40, 0.46, 0.32, 0.26, 0.56)  # corridor-side stop from M, tried in order
     view_max_cost: int = 53         # 0..98 global costmap cost at the stop
-    match_radius: float = 0.25      # same door across map updates (midpoint distance)
-    min_gain: float = 2.0           # rays of unseen room wall / unknown room space worth a look
+    match_radius: float = 0.22      # same door across map updates (midpoint distance)
+    min_gain: float = 2.5           # rays of unseen room wall / unknown room space worth a look
 
 
 @dataclass
@@ -379,7 +380,7 @@ def _gain(coverage, grid: Grid, door: Door, x, y, yaw, unseen) -> float:
     cs = coverage.settings
     half = 0.5 * cs.hfov_rad * cs.fov_fraction
     angles = yaw + np.arange(-half, half + 1e-9, math.radians(cs.ray_step_deg))
-    wall, kind, _, ix, iy = coverage._visible_wall_rays(grid, x, y, angles)
+    wall, kind, _, ix, iy = coverage._visible_wall_rays(grid, *camera_xy(x, y, yaw), angles)
     near_room = cv2.dilate(door.room.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
     ok = grid.inside(ix, iy)
     ixc, iyc = np.clip(ix, 0, grid.width - 1), np.clip(iy, 0, grid.height - 1)

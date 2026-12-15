@@ -1,7 +1,7 @@
 """Camera-aware next-best-view search (replaces LiDAR-only frontier exploration).
 
 Why: LiDAR frontiers are "done" once the 360-degree LiDAR has seen every wall,
-but a sign is only readable when the 60-degree camera faces it from a short,
+but a sign is only readable when the camera faces it from a short,
 fairly frontal range. A room can be fully mapped while its sign was never in
 the camera view, so frontier exploration may stop (or wander) without having
 read every sign.
@@ -43,26 +43,32 @@ from grid import Grid, cast_rays, incidence_cos, reachable_mask
 CAMERA_AHEAD_M = 0.075  # camera in front of base_link: mark() casts from the camera
 
 
+def camera_xy(x, y, yaw):
+    """Lens centre for a base_link pose with a forward-facing camera."""
+    return x + CAMERA_AHEAD_M * math.cos(yaw), y + CAMERA_AHEAD_M * math.sin(yaw)
+
+
 @dataclass
 class CoverageSettings:
-    hfov_rad: float = math.pi / 3
-    fov_fraction: float = 0.8           # only count the central part of the image
-    max_range: float = 3.0              # metres at which a sign is still readable
-    min_range: float = 0.25
-    max_incidence_deg: float = 50.0     # steeper views do not count as "seen"
-    ray_step_deg: float = 2.0
-    candidate_spacing: float = 0.20
-    candidate_max_cost: int = 55        # keep stops away from walls (0..98 scale)
-    unknown_weight: float = 0.3
-    travel_weight: float = 0.5          # per metre
-    min_gain: float = 2.0               # rays; a 0.24 m sign at 3 m is about 2-3 rays
-    room_look_min_gain: float = 8.0     # a room still worth a look shows this many unseen rays
-    room_min_area: float = 0.5          # m^2; smaller pockets are not rooms
-    room_match_radius: float = 0.8      # m; same room across map updates (centroid distance)
-    blacklist_radius: float = 0.35
-    pocket_opening_radius: float = 0.6  # > half a doorway, < half the corridor width
-    pocket_min_area: float = 0.15       # m^2; ignore slivers
-    pocket_wall_weight: float = 3.0     # room walls count more than corridor walls
+    """Standalone defaults follow the calibrated real-size arena."""
+    hfov_rad: float = math.radians(34.78)
+    fov_fraction: float = 0.72          # only count the central part of the image
+    max_range: float = 2.8              # metres at which a sign is still readable
+    min_range: float = 0.38
+    max_incidence_deg: float = 45.0     # steeper views do not count as "seen"
+    ray_step_deg: float = 1.5
+    candidate_spacing: float = 0.15
+    candidate_max_cost: int = 60        # keep stops away from walls (0..98 scale)
+    unknown_weight: float = 0.42
+    travel_weight: float = 0.9          # per metre
+    min_gain: float = 3.0               # minimum weighted rays for the fallback search
+    room_look_min_gain: float = 6.0     # a room still worth a look shows this many unseen rays
+    room_min_area: float = 0.18         # m^2; smaller pockets are not rooms
+    room_match_radius: float = 0.35     # m; same room across map updates (centroid distance)
+    blacklist_radius: float = 0.18
+    pocket_opening_radius: float = 0.35 # > half a doorway, < half the corridor width
+    pocket_min_area: float = 0.06       # m^2; ignore slivers
+    pocket_wall_weight: float = 3.5     # room walls count more than corridor walls
 
 
 def pocket_mask(grid: Grid, opening_radius: float, min_area: float) -> np.ndarray:
@@ -374,7 +380,8 @@ def next_room_look(coverage: CameraCoverage, grid: Grid, costmap: Grid, robot_xy
     kernel = np.ones(window)
     best = {}
     for x, y in zip(wx, wy):
-        wall, _, _, ix, iy = coverage._visible_wall_rays(grid, x, y, angles)
+        wall, _, dist, ix, iy = coverage._visible_wall_rays(grid, x, y, angles)
+        wall &= dist >= s.min_range + CAMERA_AHEAD_M
         room_of_ray = np.zeros(n, dtype=np.int64)
         useful = wall.copy()
         useful[wall] = unseen[iy[wall], ix[wall]]

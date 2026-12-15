@@ -12,14 +12,14 @@ aruco_opencv_msgs/ArucoDetection per decoded frame on /<robot>/camera/aruco_dete
   markers[]    marker_id and its pose in that frame (marker +z out of its face)
 
 A frame without a marker is published too, with no markers: make blind counts
-consecutive frames to confirm an entrance. Compared with camera/video_raw (640 x 480
-BGR, about 14 MB/s at 15 fps) this is some hundred bytes a frame.
+consecutive frames to confirm an entrance. Compared with camera/video_raw (720 x 480
+BGR, about 16 MB/s at 15 fps) this is some hundred bytes a frame.
 
 Unlike the course decoder it keeps FASTRTPS_DEFAULT_PROFILES_FILE, so on a network
 that blocks multicast it reaches the robot through the unicast profile directly.
 Marker side and dictionary come from blind/settings.marker_task, as make blind reads
-them. The intrinsics come from camera_info, else (REAL) an ideal pinhole from the
-settings' hfov_deg. Every 10 s it logs packets, frames and detections.
+them. Calibrated robots use their own K and D. Other cameras use camera_info
+or fall back to the configured HFOV. Every 10 s it logs packets, frames and detections.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from vision import default_intrinsics, detect_markers, make_detector, matrix_qua
 class FeatureExtractor:
     """Decoded frame -> [(marker id, R_cam_marker, t_cam_marker)]: no ROS, for tests too."""
 
-    def __init__(self, side_m: float, dictionary: str, hfov_rad: float, ids=None):
+    def __init__(self, side_m: float, dictionary: str, hfov_rad: float, ids=None, calibration=None):
         self.side_m = side_m
         self.hfov_rad = hfov_rad
         self.ids = None if ids is None else set(ids)
@@ -49,17 +49,26 @@ class FeatureExtractor:
         self.camera_matrix = None
         self.dist_coeffs = None
         self.intrinsics = "none"
+        self.expected_size = None
+        if calibration is not None:
+            import numpy as np
+            self.expected_size = (calibration["width"], calibration["height"])
+            self.camera_matrix = np.asarray(calibration["K"], dtype=float)
+            self.dist_coeffs = np.asarray(calibration["D"], dtype=float)
+            self.intrinsics = "calibration"
 
     def set_camera_info(self, k, d):
-        if self.intrinsics != "camera_info" and k[0] > 0:
+        if self.intrinsics in ("none", "hfov") and k[0] > 0:
             import numpy as np
             self.camera_matrix = np.array(k, dtype=float).reshape(3, 3)
             self.dist_coeffs = np.array(d, dtype=float) if len(d) else np.zeros(5)
             self.intrinsics = "camera_info"
 
     def markers(self, gray):
+        h, w = gray.shape[:2]
+        if self.expected_size and (w, h) != self.expected_size:
+            raise ValueError(f"Camera frame {w}x{h} does not match calibration {self.expected_size}")
         if self.camera_matrix is None:
-            h, w = gray.shape[:2]
             self.camera_matrix, self.dist_coeffs = default_intrinsics(w, h, self.hfov_rad)
             self.intrinsics = "hfov"
         return detect_markers(gray, self.detect, self.side_m, self.camera_matrix, self.dist_coeffs, self.ids)
@@ -87,7 +96,9 @@ def main():
     arena = arena_name(args.arena)
     cfg = settings.load(settings.config_path(arena, args.config))
     key, side, dictionary = settings.marker_task(cfg, arena, sim)
-    extractor = FeatureExtractor(side, dictionary, math.radians(cfg["camera"]["hfov_deg"]), ids=key)
+    camera = settings.for_robot(cfg, args.robot_name, sim)["camera"]
+    extractor = FeatureExtractor(side, dictionary, math.radians(camera["hfov_deg"]), ids=key,
+                                 calibration=camera.get("calibration"))
 
     rclpy.init()
     node = rclpy.create_node("camera_decoder", namespace=f"/{args.robot_name}")
@@ -136,7 +147,11 @@ def main():
             last_report[0] = now
 
     best_effort = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
-    node.create_subscription(CameraInfo, "camera/camera_info", on_info, best_effort)
+    if extractor.intrinsics == "calibration":
+        log.info(f"Using {args.robot_name} calibrated K and D for {extractor.expected_size}, "
+                 f"HFOV {camera['hfov_deg']:.2f} deg")
+    else:
+        node.create_subscription(CameraInfo, "camera/camera_info", on_info, best_effort)
     sub = node.create_subscription(FFMPEGPacket, args.input_topic, on_packet, best_effort)
     log.info(f"Decoding {sub.topic_name}; ArUco poses ({dictionary}, {side * 1000:.0f} mm, ids {sorted(key)}) "
              f"on {publisher.topic_name}; no images are published")
