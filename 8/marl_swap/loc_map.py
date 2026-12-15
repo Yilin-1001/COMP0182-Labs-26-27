@@ -4,8 +4,8 @@ Lab 7's map (../7/maps/arena_real.yaml) is rasterised at 5 cm with the rule "a p
 occupied if it overlaps a brick", which moves each wall face by up to one pixel. AMCL's
 likelihood field then pulls the pose estimate by several centimetres, more than the
 2.3 cm margin of the tightest arena_grid edge (docs/SPEC.md §2). The same bricks at
-1 cm keep that bias under 1 cm. arena_grid itself stays on Lab 7's 5 cm map, whose
-dilated walls make its clearances conservative.
+1 cm keep that bias under 1 cm. This is the REAL map, also used for the hardware grid
+(real_maps.py). SIM uses the frozen files in maps/sim_arena.
 
     python3 -m marl_swap.loc_map            # writes maps/arena_real_1cm.{yaml,pgm}
 """
@@ -37,7 +37,7 @@ def render(geometry_file: Path, resolution_m: float, image_name: str) -> tuple[s
     geometry["map"]["resolution_m"] = resolution_m
     notes = {**build_arena.DEFAULT_NOTES, **geometry.get("generated_notes", {})}
     notes["map_yaml"] = (f"generated from Lab 7 config/static/{geometry_file.name} by marl_swap/loc_map.py "
-                         f"at {resolution_m:g} m for AMCL and costmaps; arena_grid uses Lab 7's 5 cm map")
+                         f"at {resolution_m:g} m for AMCL, costmaps and the hardware planning grid")
     notes["pgm"] = notes["map_yaml"]
     return build_arena.build_map(geometry, notes, image_name)
 

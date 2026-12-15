@@ -86,7 +86,7 @@ Initialise AMCL again on the selected map. SIM keeps its original geometry.
 
 | Selection | Lab 7 localisation | Lab 8 localisation | Lab 8 planning |
 |---|---|---|---|
-| custom | 7/maps/arena_real.yaml | 8/maps/arena_real_1cm.yaml | Existing 15 cm grid from the 5 cm brick map |
+| custom | 7/maps/arena_real.yaml | 8/maps/arena_real_1cm.yaml | 15 cm grid from the 1 cm map (0.49 x 0.18 m bricks); same cells as SIM |
 | official | 8/maps/physical_arena.yaml | 8/maps/physical_arena.yaml | Independent 15 cm grid in official coordinates |
 
 From the repository root after selecting DDS or Zenoh (start the router for Zenoh),

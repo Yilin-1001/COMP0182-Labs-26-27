@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,8 +27,11 @@ MIN_SEP_M = 0.34
 FREE_PIXEL = 254
 
 LAB8 = Path(__file__).resolve().parents[1]
-DEFAULT_MAP = LAB8.parent / "7" / "maps" / "arena_real.yaml"
-DEFAULT_ARENA = LAB8.parent / "7" / "config" / "static" / "arena_real.json"
+# SIM and the benchmarks keep the 0.50 x 0.17 m bricks they were run on; the hardware
+# arena (0.49 x 0.18 m, Lab 7's arena_real.json) has its own grid in real_maps.py.
+SIM_ARENA = LAB8 / "maps" / "sim_arena"
+DEFAULT_MAP = SIM_ARENA / "arena_real.yaml"
+DEFAULT_ARENA = SIM_ARENA / "arena_real.json"
 DEFAULT_OUT = LAB8 / "marl_swap" / "data" / "grid_arena_real.json"
 DOOR_DEPTH_M = 0.2   # doorway cells lie within this distance of the divider ends
 
@@ -363,7 +367,7 @@ def main() -> None:
     parser.add_argument("--r-wall", type=float, default=R_WALL_M)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     args = parser.parse_args()
-    label = Path("..") / args.map.resolve().relative_to(LAB8.parent)
+    label = Path(os.path.relpath(args.map, LAB8))
     grid = build_grid(args.map, r_wall=args.r_wall, arena_json=args.arena, map_label=str(label))
     grid.save(args.out)
     print(json.dumps(grid.report(), indent=1))

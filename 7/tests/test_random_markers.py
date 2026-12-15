@@ -77,12 +77,12 @@ class RandomMarkersTest(unittest.TestCase):
         self.assertEqual(self.check("real", 5), self.check("real", 5))
 
     def test_line_of_sight_excludes_the_left_slot(self):
-        # real arena: the 0.33 m slot left of left_front_return (x 0.17-0.50, y 0.87-1.37)
+        # real arena: the 0.31 m slot left of left_front_return (x 0.18-0.49, y 0.88-1.37)
         # is reachable only along a 1 cm strip; no head-on view, so no sign on its floor face
         _, (_, _, _, spans) = rm.generate("real", 0, all_walls=True)
         for s in spans:
-            if s["normal"] == (0, 1) and abs(s["line"] - 0.87) < 1e-6:
-                self.assertTrue(all(t > 0.5 or t < 0.17 for t in s["allowed"]), s["allowed"])
+            if s["normal"] == (0, 1) and abs(s["line"] - 0.88) < 1e-6:
+                self.assertTrue(all(t > 0.49 or t < 0.18 for t in s["allowed"]), s["allowed"])
 
 
 if __name__ == "__main__":

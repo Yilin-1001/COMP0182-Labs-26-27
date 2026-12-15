@@ -62,17 +62,17 @@ OUT_DIR = LAB / "docs/figures/random_markers"
 OUTER_WALL_PREFIX = "perimeter"
 CORRIDOR = "corridor"
 # Rooms as unions of arena-frame boxes [x0, y0, x1, y1]; the rest of the floor is the
-# corridor. A room's door line is where its dividers end (front y 1.0 / rear y 2.0 in
+# corridor. A room's door line is where its dividers end (front y 0.98 / rear y 1.96 in
 # the real arena). The floor beside a protrusion, facing the corridor, is not a room:
 # the side bays between protrusions are corridor.
 ROOMS = {
     "real": {
-        "rear_left": [[0.17, 2.085, 1.17, 2.83], [0.67, 2.0, 1.17, 2.085]],
-        "rear_mid": [[1.34, 2.0, 1.84, 2.83]],
-        "rear_right": [[2.01, 2.085, 3.01, 2.83], [2.01, 2.0, 2.51, 2.085]],
-        "front_left": [[0.17, 0.17, 1.17, 0.7], [0.67, 0.7, 1.17, 1.0]],
-        "front_mid": [[1.34, 0.17, 1.84, 1.0]],
-        "front_right": [[2.01, 0.17, 3.01, 0.915], [2.01, 0.915, 2.51, 1.0]],
+        "rear_left": [[0.18, 2.05, 1.16, 2.76], [0.67, 1.96, 1.16, 2.05]],
+        "rear_mid": [[1.34, 1.96, 1.83, 2.76]],
+        "rear_right": [[2.01, 2.05, 2.99, 2.76], [2.01, 1.96, 2.5, 2.05]],
+        "front_left": [[0.18, 0.18, 1.16, 0.7], [0.67, 0.7, 1.16, 0.98]],
+        "front_mid": [[1.34, 0.18, 1.83, 0.98]],
+        "front_right": [[2.01, 0.18, 2.99, 0.89], [2.01, 0.89, 2.5, 0.98]],
     },
     "practice": {
         "rear_left": [[0.3, 4.34, 2.35, 5.6], [1.4, 3.9, 2.35, 4.34]],

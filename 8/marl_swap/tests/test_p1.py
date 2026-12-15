@@ -165,18 +165,18 @@ def test_dry_run_plans_without_nav_or_motion_and_replans(grid, tmp_path, monkeyp
 def test_map_check_rejects_changed_obstacles_and_origin():
     import numpy as np
     from marl_swap.grid_builder import read_pgm
-    pgm = read_pgm(rx.LAB8/"maps/arena_real_1cm.pgm")[::-1]
+    pgm = read_pgm(rx.LAB8/"maps/sim_arena/arena_real_1cm.pgm")[::-1]
     values = np.where(pgm == 254, 0, np.where(pgm == 0, 100, -1)).ravel()
     origin = SimpleNamespace(position=SimpleNamespace(x=-0.3, y=-0.3),
                              orientation=SimpleNamespace(w=1, x=0, y=0, z=0))
     msg = SimpleNamespace(info=SimpleNamespace(width=378, height=360, resolution=0.01, origin=origin),
                           header=SimpleNamespace(frame_id="map"), data=values)
-    assert ms.matches_arena(msg)
+    assert ms.matches_arena(msg, "sim")
     origin.position.x += 0.1
-    assert not ms.matches_arena(msg)
+    assert not ms.matches_arena(msg, "sim")
     origin.position.x = -0.3
     values[0] = 100
-    assert not ms.matches_arena(msg)
+    assert not ms.matches_arena(msg, "sim")
 
 
 def test_optional_gazebo_guard_cannot_supply_sensor_success(grid):

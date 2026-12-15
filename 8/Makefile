@@ -13,8 +13,9 @@ endif
 ARENA ?= lab8
 ifeq ($(ARENA),real)
 ROBOTS ?= config/three_robots_real.yaml
-MAP ?= maps/arena_real_1cm.yaml
-WORLD ?= ../7/worlds/arena_real.world
+# SIM keeps the geometry of the benchmarks; REAL uses maps/arena_real_1cm.yaml (below)
+MAP ?= maps/sim_arena/arena_real_1cm.yaml
+WORLD ?= maps/sim_arena/arena_real.world
 NAV_TUNING ?= config/nav_tuning_swap.yaml
 AMCL_PARAMS ?= config/amcl_swap.yaml
 STAGGER ?= 8

@@ -40,7 +40,7 @@ from marl_swap.validity import plan_violation, valid_joint_actions
 
 ROBOTS = {"A": "tb_lab8_a", "B": "tb_lab8_b", "C": "tb_lab8_c"}
 METHODS = ("cbs_adg", "follow", "rule", "rule_detour", "dqn")
-ARENA_JSON = LAB8.parent / "7" / "config" / "static" / "arena_real.json"
+ARENA_JSON = LAB8 / "maps" / "sim_arena" / "arena_real.json"   # SIM; hardware: real_maps.REAL_ARENA
 LOOP_HZ = 20.0
 T_STEP_S = 4.3                     # SPEC §6.5, G6 calibration
 TF_STALE_S, ODOM_STALE_S = 1.0, 0.5
