@@ -30,8 +30,8 @@ from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right
 import settings  # noqa: E402
 import spawn  # noqa: E402
 from sim_assets import CAMERA_XYZ, add_markers, arena_pose_to_world, load_task  # noqa: E402
-from vision import (MarkerObservation, MarkerTrack, default_intrinsics, make_detector, matrix_quaternion, observe,  # noqa: E402
-                    observe_pose, quaternion_matrix)
+from vision import (MarkerObservation, MarkerTrack, default_intrinsics, glimpse_geometry, make_detector,  # noqa: E402
+                    matrix_quaternion, observe, observe_pose, quaternion_matrix)
 
 ARENA = arena_name(os.environ.get("ARENA", ""))
 FILES = arena_files(ARENA)
@@ -196,6 +196,8 @@ class CoverageTests(unittest.TestCase):
         for stage in ("sighted", "estimate"):
             self.assertEqual(vision[stage + "_max_distance"], s.max_range)
             self.assertEqual(vision[stage + "_max_view_deg"], s.max_incidence_deg)
+        # a stop planned at the near limit may end goal tolerance nearer and must still read
+        self.assertLess(vision["min_distance"], s.min_range)
         self.assertGreaterEqual(room["view_min_distance"], s.min_range + CAMERA_AHEAD_M)
         self.assertLessEqual(room["view_min_distance"], room["fallback_view_distance"])
         self.assertLessEqual(room["fallback_view_distance"], room["view_max_distance"])
@@ -286,6 +288,20 @@ class CoverageTests(unittest.TestCase):
         self.assertFalse(visible(1.0, half + 0.01))
         self.assertTrue(visible(1.0, incidence=math.radians(s.max_incidence_deg)))
         self.assertFalse(visible(1.0, incidence=math.radians(s.max_incidence_deg + 1)))
+
+    def test_oblique_readings_give_a_rough_place_to_look(self):
+        """Gazebo, 15 December: a sign decoded 58 times at 62 deg incidence was dropped for good."""
+        grid = SimArena.grid
+        for station, (mid, m, n) in SimArena.markers().items():
+            side = np.array([-n[1], n[0]])
+            camera = m + 0.25 * n + 0.45 * side * (1 if station != "B2" else 0.4)
+            bad_facing = n * 0.6 + side * 0.8      # an oblique PnP normal, off by 53 deg
+            seen = [MarkerObservation(i, m + 0.01 * side * (i % 3), bad_facing, camera, 0.5, 62.0, 0.0, True)
+                    for i in range(5)]
+            xy, facing = glimpse_geometry(seen, grid, CFG["vision"].get("wall_facing_radius", 0.25))
+            self.assertLess(np.linalg.norm(xy - m), 0.05, station)
+            self.assertGreater(float(facing @ n), math.cos(math.radians(10)), station)
+            self.assertIsNone(glimpse_geometry(seen[:2], grid))
 
     def test_track_rejects_out_of_range_observations_even_without_alternatives(self):
         s = SimArena.coverage

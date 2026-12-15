@@ -20,6 +20,8 @@ import math
 import cv2
 import numpy as np
 
+from grid import wall_facing
+
 
 EDGE_PAD_PX = 40
 
@@ -157,6 +159,28 @@ def observe_pose(R_cam_marker, t_cam_marker, R_map_cam, t_map_cam, stamp_ns, sti
         return None
     return MarkerObservation(stamp_ns, np.array([p_map[0], p_map[1]]), n2 / np.linalg.norm(n2),
                              np.array([t_map_cam[0], t_map_cam[1]]), distance, view, bearing, still)
+
+
+def glimpse_geometry(observations, grid, wall_radius=0.25, min_count=3):
+    """Rough (xy, facing) of a sign that was only read too obliquely or too near, or None.
+
+    Good enough to go and look from in front, not to store: the facing of an oblique PnP
+    pose is poor, so the mapped wall's normal on the camera's side replaces it if there is one.
+    """
+    if len(observations) < min_count:
+        return None
+    xy = np.median([o.xy for o in observations], axis=0)
+    near = [o for o in observations if np.linalg.norm(o.xy - xy) < 0.3]
+    if len(near) < min_count:
+        return None
+    facing = wall_facing(grid, xy[0], xy[1], toward=np.mean([o.camera_xy for o in near], axis=0),
+                         radius=wall_radius)
+    if facing is None:
+        facing = np.mean([o.facing for o in near], axis=0)
+        if np.linalg.norm(facing) < 1e-6:
+            return None
+        facing = facing / np.linalg.norm(facing)
+    return xy, np.asarray(facing, dtype=float)
 
 
 @dataclass

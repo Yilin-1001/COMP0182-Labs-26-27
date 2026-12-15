@@ -83,7 +83,7 @@ from arenas import arena_name  # noqa: E402
 import settings  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 from spawn import read_record as read_spawn_record  # noqa: E402
-from vision import MarkerTrack, observe_pose, quaternion_matrix  # noqa: E402
+from vision import glimpse_geometry, MarkerTrack, observe_pose, quaternion_matrix  # noqa: E402
 
 
 def wrap(a: float) -> float:
@@ -139,6 +139,9 @@ class BlindSearch(Node):
         self.costmap: Grid | None = None
         self.twist = (0.0, 0.0)
         self.tracks = {mid: self.new_track(mid, label) for mid, label in self.key.items()}
+        # readings too oblique or too near to place a sign: only a hint to look from in front
+        self.glimpses = {mid: deque(maxlen=50) for mid in self.key}
+        self.glimpse_looks: dict[int, int] = {}
         self.frames: deque[Frame] = deque(maxlen=90)
         self.last_seen_ns: dict[int, int] = {}
         self.confirm_attempts: dict[int, int] = {}
@@ -217,17 +220,20 @@ class BlindSearch(Node):
         R = quaternion_matrix(q.x, q.y, q.z, q.w)
         t = np.array([p.x, p.y, p.z])
         v = self.cfg["vision"]
-        near = self.cfg["coverage"]["min_range"]
         for m in markers:
             o, p_cam = m.pose.orientation, m.pose.position
             obs = observe_pose(quaternion_matrix(o.x, o.y, o.z, o.w), (p_cam.x, p_cam.y, p_cam.z),
                                R, t, stamp_ns, still)
-            if (obs is not None and near <= obs.distance <= v["sighted_max_distance"]
-                    and obs.view_angle_deg <= v["sighted_max_view_deg"]):
-                mid = int(m.marker_id)
+            if obs is None or obs.distance > v["sighted_max_distance"]:
+                continue
+            mid = int(m.marker_id)
+            if v["min_distance"] <= obs.distance and obs.view_angle_deg <= v["sighted_max_view_deg"]:
                 detected.add(mid)
                 with self.lock:
                     self.tracks[mid].add(obs)
+            else:
+                with self.lock:
+                    self.glimpses[mid].append(obs)
         # Confirmation streaks and revisits must not count rejected PnP readings.
         with self.lock:
             self.frames.append(Frame(stamp_ns, frozenset(detected), still))
@@ -264,7 +270,7 @@ class BlindSearch(Node):
     def new_track(self, mid, label, observations=()):
         v = self.cfg["vision"]
         return MarkerTrack(mid, label, list(observations), max_distance=v["estimate_max_distance"],
-                           max_view_deg=v["estimate_max_view_deg"], min_distance=self.cfg["coverage"]["min_range"])
+                           max_view_deg=v["estimate_max_view_deg"], min_distance=v["min_distance"])
 
     def confirmed(self, mid) -> bool:
         return mid in self.entrances
@@ -288,6 +294,34 @@ class BlindSearch(Node):
             estimates = {mid: self.tracks[mid].estimate() for mid in candidates}
             return min((mid for mid in candidates if estimates[mid] is not None),
                        key=lambda mid: math.hypot(*(estimates[mid][0] - (x, y))), default=None)
+
+    def look_at_glimpse(self):
+        """Go and look from in front at a sign that was only read too obliquely or too near.
+
+        True when a trip was made (at most max_confirm_attempts per sign). A good reading on
+        the way makes the sign pending, and confirm_entrance takes over.
+        """
+        limit = self.cfg["mission"]["max_confirm_attempts"]
+        grid, _, _ = self.snapshot()
+        for mid, label in self.key.items():
+            if self.confirmed(mid) or self.sighted(mid) or self.glimpse_looks.get(mid, 0) >= limit:
+                continue
+            with self.lock:
+                seen = list(self.glimpses[mid])
+            rough = glimpse_geometry(seen, grid, self.cfg["vision"].get("wall_facing_radius", 0.25))
+            pose = None if rough is None else self.sign_look_pose(mid, rough)
+            if pose is None:
+                continue
+            self.glimpse_looks[mid] = self.glimpse_looks.get(mid, 0) + 1
+            self.log(f"GLIMPSE {label}: read {len(seen)} times too obliquely or too near, about "
+                     f"({rough[0][0]:.2f}, {rough[0][1]:.2f}); looking from in front")
+            with self.lock:
+                self.glimpses[mid].clear()
+            if self.move_to_view(pose, f"{label} glimpse", interrupt=self.pending_id) == "succeeded":
+                self.stops_reached += 1
+                self.dwell()
+            return True
+        return False
 
     def _deferral_over(self, mid):
         """A deferred sign is tried again once seen 10 more times and from the next stop.
@@ -639,17 +673,44 @@ class BlindSearch(Node):
         """Rotate in place or navigate (one recovery + retry). Returns the outcome string."""
         x, y, yaw = self.robot_pose()
         if math.hypot(goal[0] - x, goal[1] - y) < 0.15:
-            return "succeeded" if self.rotate_by(wrap(goal[2] - yaw)) else "failed"
-        res = self.navigate(*goal, interrupt=interrupt, label=label)
+            turn = wrap(goal[2] - yaw)
+            # already facing it: near a wall Nav2's Spin refuses even a 0.01 rad turn
+            if abs(turn) < 0.05 or self.rotate_by(turn):
+                return "succeeded"
+            res = "failed"  # the turn was refused this close to a wall: get clear, then come back
+        else:
+            res = self.navigate(*goal, interrupt=interrupt, label=label)
         if res not in ("succeeded", "interrupted") and self.recover():
             res = self.navigate(*goal, interrupt=interrupt, label=f"{label} (retry)")
         return res
 
-    def confirm_reading(self, mid):
+    def read_sign(self, mid):
+        """confirm_reading at a stop, aiming at the sign from where the robot really stands if needed.
+
+        A stop may end 0.16 rad (9 deg) and some centimetres off. At 0.4 m the lens cuts a sign
+        off once it is 7 deg off centre, so a robot that has arrived may still see only part of it.
+        """
+        timeout = self.cfg["mission"]["confirm_timeout_s"] / 2
+        stamps = self.confirm_reading(mid, timeout)
+        for extra_deg in (0.0, 8.0, -8.0):
+            with self.lock:
+                estimate = self.tracks[mid].estimate()
+            if stamps is not None or estimate is None:
+                break
+            x, y, yaw = self.robot_pose()
+            turn = wrap(math.atan2(estimate[0][1] - y, estimate[0][0] - x) + math.radians(extra_deg) - yaw)
+            self.log(f"READ {self.key[mid]}: not in full view; turning {math.degrees(turn):+.0f} deg to aim at it")
+            if not self.rotate_by(turn):
+                self.get_logger().warning(f"READ {self.key[mid]}: the turn did not complete")
+            self.stop_robot()
+            stamps = self.confirm_reading(mid, timeout)
+        return stamps
+
+    def confirm_reading(self, mid, timeout=None):
         """Stamps of n consecutive fresh frames, all newer than this call, containing mid."""
         m = self.cfg["mission"]
         after = self.get_clock().now().nanoseconds
-        deadline = time.monotonic() + m["confirm_timeout_s"]
+        deadline = time.monotonic() + (m["confirm_timeout_s"] if timeout is None else timeout)
         streak, last = [], after
         while time.monotonic() < deadline:
             with self.lock:
@@ -706,7 +767,7 @@ class BlindSearch(Node):
                 continue
             self.stop_robot()
             arrived_ns = self.get_clock().now().nanoseconds
-            stamps = self.confirm_reading(mid)
+            stamps = self.read_sign(mid)
             if stamps is None:
                 self.get_logger().warning(f"CONFIRM {label}: no 3 fresh frames here; trying another view")
                 failed.append(view[:2])
@@ -792,6 +853,8 @@ class BlindSearch(Node):
             if mid is not None:
                 self.confirm_entrance(mid)
                 continue
+            if self.look_at_glimpse():
+                continue
             grid, costmap, coverage = self.snapshot()
             x, y, _ = self.robot_pose()
             t0 = time.monotonic()
@@ -803,16 +866,18 @@ class BlindSearch(Node):
             else:
                 room = next_room_look(coverage, grid, costmap, (x, y), inspected, blacklist, signs)
             kind = getattr(room, "kind", "room")
+            if (room is None or kind == "exit") and any(
+                    self.observation_count(i) and not self.confirmed(i) and i not in self.revisited
+                    for i in self.key):
+                # no door left to look through: first go back for signs already seen but not
+                # confirmed (once each, and before leaving the room one was just seen in),
+                # then search for the rest with the safety net
+                self.log("EXPLORE: no door left; revisiting seen signs before the safety net")
+                self.revisit_seen_signs(deadline)
+                continue
             if room is not None:
                 goal, gain, tier = (room.x, room.y, room.yaw), room.gain, kind
             else:
-                # no door left to look through: first go back for signs already seen but not
-                # confirmed (once each), then search for the rest with the safety net
-                if any(self.observation_count(i) and not self.confirmed(i) and i not in self.revisited
-                       for i in self.key):
-                    self.log("EXPLORE: no door left; revisiting seen signs before the safety net")
-                    self.revisit_seen_signs(deadline)
-                    continue
                 # a room looked into through its door is only searched further from inside
                 done = (looked_rooms(coverage, grid, costmap, (x, y), self.door_settings, looked)
                         if self.room_look == "doors" else None)
@@ -927,7 +992,7 @@ class BlindSearch(Node):
         measured = self.arrived(*pose)
         if measured is None:
             return False
-        stamps = self.confirm_reading(mid)
+        stamps = self.read_sign(mid)
         if stamps is None:
             self.get_logger().warning(f"REVISIT {label}: no 3 fresh frames at the look pose")
             return False
@@ -948,19 +1013,19 @@ class BlindSearch(Node):
                  f"{measured[2]:.2f}), no door view; frames {stamps}")
         return True
 
-    def sign_look_pose(self, mid):
+    def sign_look_pose(self, mid, geometry=None):
         """A reachable pose facing a sign from in front of it, with a clear line of sight.
 
         Tries distances along the sign's facing first, then within the incidence limit on either side.
         The pose must be passable in the global costmap (the A* accepts it), 4-connected to
         the robot, and see the sign over mapped free floor (an unmapped cell may be a wall the
-        LiDAR has not seen).
+        LiDAR has not seen). geometry: (xy, facing) to use instead of the sign's estimate.
         """
         grid, costmap, _ = self.snapshot()
         if grid is None or costmap is None:
             return None
         try:
-            xy, facing, _, _ = self.marker_geometry(mid, grid)
+            xy, facing = geometry or self.marker_geometry(mid, grid)[:2]
         except MissionError:
             return None
         x, y, _ = self.robot_pose()
@@ -1015,7 +1080,7 @@ class BlindSearch(Node):
                 self.go(view, f"{room} look")
         self.stop_robot()
         arrived_ns = self.get_clock().now().nanoseconds
-        stamps = self.confirm_reading(mid)  # camera: the right sign is in front of us
+        stamps = self.read_sign(mid)  # camera: the right sign is in front of us
         if stamps is None:
             raise MissionError(f"PARK: cannot re-read {self.target_fruit} at the {room} entrance")
         self.dwell()  # still frames for PnP; the LiDAR maps the room interior

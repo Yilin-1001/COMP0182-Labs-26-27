@@ -47,6 +47,8 @@ doors:                                   # door-midpoint room looks (blind/doors
   match_radius: 0.45                     # same door across map updates (m)
 
 vision:                                  # which PnP observations count
+  min_distance: 0.42                     # nearest reading accepted (0.18 m sign; coverage.min_range is the planning limit:
+                                         # stops keep further off, but one that ends a little nearer still reads)
   sighted_max_distance: 2.9              # a sign is "sighted" (go and confirm it) within this range
   sighted_max_view_deg: 45.0             # and at most this far off frontal
   estimate_max_distance: 2.9             # observations used for the sign's position and facing

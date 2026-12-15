@@ -54,6 +54,9 @@ and practice uses 14 steps of about 25.71°.
 A fallback stop uses up only its own heading, so one spot can be used again to
 look another way.
 
+Readings nearer than `vision.min_distance` or beyond the 45° limit never place a
+sign. Three of them send the robot to look at that spot from in front instead.
+
 Run the growing-map check with `ARENA=real python3 blind/tests/test_offline.py SearchTests.test_search_with_a_growing_map`.
 Repeat with `ARENA=practice` to check the larger map. The test estimates travel
 from straight-line segments between poses and assumes ideal localization.
