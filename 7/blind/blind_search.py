@@ -76,7 +76,7 @@ from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 from coverage import CameraCoverage, next_room_look  # noqa: E402
-from doors import detect_doors, next_door_look  # noqa: E402
+from doors import detect_doors, looked_rooms, next_door_look  # noqa: E402
 from escape import choose_twist  # noqa: E402
 from grid import escape_target, Grid, line_of_sight, on_wall, reachable_mask, wall_facing  # noqa: E402
 from arenas import arena_name  # noqa: E402
@@ -755,12 +755,25 @@ class BlindSearch(Node):
                 # had missed) and rooms given up on may be reachable now
                 self.log(f"EXPLORE: pass {sweep + 1} of {passes}, still missing {self.missing_labels()}: "
                          "retrying failed stops and rooms on the current map")
+                self.forget_rooms()
             self.explore_pass(deadline)
             self.revisit_seen_signs(deadline)
         missing = self.missing_labels()
         if missing and m["require_all_markers"]:
             raise MissionError(f"Exploration ended without confirming every entrance; missing {missing}")
         self.name_rooms()
+
+    def forget_rooms(self):
+        """Look through every door again: a sign still missing was not read where its wall
+        was marked as seen. Rooms whose sign is confirmed stay done (next_door_look)."""
+        if self.room_look != "doors":
+            return
+        with self.lock:
+            grid = self.grid
+        rooms = [door.room for door in detect_doors(grid, self.door_settings)]
+        with self.lock:
+            for room in rooms:
+                self.coverage.forget(grid, room)
 
     def missing_labels(self):
         return [self.key[i] for i in self.key if i not in self.entrances]
@@ -769,6 +782,7 @@ class BlindSearch(Node):
         """Room looks, then safety-net views, until every sign is confirmed or nothing is left."""
         m = self.cfg["mission"]
         blacklist, inspected, exited, room_failures, failures = [], [], [], {}, 0
+        looked = []       # doors really looked through (inspected also holds the ones given up)
         net_visited = []  # safety-net stops reached: only the safety net skips them, door looks do not
         while len(self.entrances) < len(self.key):
             if time.monotonic() > deadline:
@@ -799,8 +813,11 @@ class BlindSearch(Node):
                     self.log("EXPLORE: no door left; revisiting seen signs before the safety net")
                     self.revisit_seen_signs(deadline)
                     continue
+                # a room looked into through its door is only searched further from inside
+                done = (looked_rooms(coverage, grid, costmap, (x, y), self.door_settings, looked)
+                        if self.room_look == "doors" else None)
                 nxt = coverage.next_view(grid, costmap, (x, y), blacklist + net_visited, mode="all", signs=signs,
-                                         room_boxes=list(self.room_boxes.values()))
+                                         room_boxes=list(self.room_boxes.values()), looked=done)
                 if nxt is None:
                     self.log("EXPLORE: every room looked into and every reachable wall seen")
                     break
@@ -846,6 +863,8 @@ class BlindSearch(Node):
             self.stops_reached += 1
             if room is not None:
                 (exited if kind == "exit" else inspected).append(room.centroid)
+                if kind == "door":
+                    looked.append(room.centroid)
             else:
                 # a safety-net stop is used once: if the camera is too close to the wall to mark
                 # it as seen, its gain never drops and the same stop would be chosen forever.

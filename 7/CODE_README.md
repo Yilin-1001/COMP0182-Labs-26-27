@@ -43,6 +43,10 @@ an override. Restart `make blind` to reload search settings.
 The planner divides weighted gain by `1 + travel_weight * distance_m`.
 The door and fallback views count unknown space with `unknown_weight`.
 Only the fallback search adds `pocket_wall_weight` for room walls.
+Once a room has been looked into through its door, the fallback search places no
+more corridor stops for it. Its remaining walls count only for stops inside it.
+If a sign is still missing after the first pass, the second pass forgets the
+coverage of the rooms and looks through every unconfirmed door again.
 Gain thresholds count rays, so tune them together with `coverage.ray_step_deg`
 and `coverage.fov_fraction`. The latter also limits the initial scan increment.
 At the calibrated HFOV of 34.78°, the real-size arena uses 15 steps of 24°

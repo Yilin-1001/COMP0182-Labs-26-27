@@ -226,6 +226,11 @@ class CameraCoverage:
                     self.seen.add((kx + dx, ky + dy))
         return len(self.seen) - before
 
+    def forget(self, grid: Grid, floor: np.ndarray) -> None:
+        """Count the walls around these floor cells as unseen again."""
+        cy, cx = np.nonzero(cv2.dilate(floor.astype(np.uint8), np.ones((5, 5), np.uint8)))
+        self.seen.difference_update(self._key(x, y) for x, y in zip(*grid.to_world(cx, cy)))
+
     def unseen_faces(self, grid: Grid) -> np.ndarray:
         faces = grid.faces.copy()
         cy, cx = np.nonzero(faces)
@@ -266,7 +271,7 @@ class CameraCoverage:
         return wx[keep], wy[keep]
 
     def next_view(self, grid: Grid, costmap: Grid, robot_xy, blacklist=(), mode="all", signs=(),
-                  room_boxes=()):
+                  room_boxes=(), looked=None):
         """Best (x, y, yaw, gain, score, tier) stop, or None when nothing is left to see.
 
         mode "rooms" (goal-oriented): stops in the corridor only, and only the
@@ -286,6 +291,9 @@ class CameraCoverage:
         room_boxes: the measured floors of those rooms (room_geometry.RoomBox).
         The restored corridor can extend into a doorway. The room box also
         covers that part of a confirmed room on a partial map.
+        looked: floor cells of rooms already looked into through their door
+        (doors.looked_rooms). What is still unseen in them (side walls) cannot be
+        read from the corridor, so it only counts for stops inside these rooms.
         """
         s = self.settings
         unseen = self.unseen_faces(grid)
@@ -312,18 +320,21 @@ class CameraCoverage:
             weight = np.ones(unseen.shape)
         else:
             weight = np.where(near_pocket, s.pocket_wall_weight, 1.0)
+        if looked is None:
+            looked = np.zeros(pockets.shape, dtype=bool)
+        not_looked = ~(cv2.dilate(looked.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
         wx, wy = self.candidates(grid, costmap, robot_xy, blacklist)
         if not len(wx):
             return None
         gx, gy = grid.to_cell(wx, wy)
         cell = (np.clip(gy, 0, grid.height - 1), np.clip(gx, 0, grid.width - 1))
         keep = ~done[cell]  # nothing left to find inside a room whose sign is confirmed
-        wx, wy, in_pocket = wx[keep], wy[keep], pockets[cell][keep]
+        wx, wy, in_pocket, in_looked = wx[keep], wy[keep], pockets[cell][keep], looked[cell][keep]
 
         window = HeadingWindow(s)
         angles, n = window.angles, len(window.angles)
         best = {"rooms": None, "outside": None, "inside": None}
-        for x, y, inside in zip(wx, wy, in_pocket):
+        for x, y, inside, in_room in zip(wx, wy, in_pocket | in_looked, in_looked):
             if mode == "rooms" and inside:
                 continue
             wall, kind, dist, ix, iy = self._visible_wall_rays(grid, x, y, angles)
@@ -336,6 +347,8 @@ class CameraCoverage:
             useful[hit] = weight[iy[hit], ix[hit]]
             if mode != "rooms":  # the safety net may also extend the map
                 useful += ((kind == 2) & (dist < s.max_range)) * s.unknown_weight
+            if not in_room:
+                useful *= not_looked[np.clip(iy, 0, grid.height - 1), np.clip(ix, 0, grid.width - 1)]
             if not useful.any():
                 continue
             gain, yaw = window.best(useful, window.counted(wall, dist))

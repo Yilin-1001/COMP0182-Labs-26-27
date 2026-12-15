@@ -24,7 +24,7 @@ from arenas import arena_files, arena_name  # noqa: E402
 from escape import choose_twist, footprint_clearance  # noqa: E402
 from coverage import (CAMERA_AHEAD_M, CameraCoverage, CoverageSettings, HeadingWindow, camera_xy,  # noqa: E402
                       next_room_look, sign_fits, split_free)
-from doors import detect_doors, next_door_look  # noqa: E402
+from doors import detect_doors, looked_rooms, next_door_look, _in_room  # noqa: E402
 from grid import Grid, escape_target, inflate, line_of_sight, on_wall, passable, wall_facing  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 import settings  # noqa: E402
@@ -344,6 +344,28 @@ class CoverageTests(unittest.TestCase):
                 self.assertEqual(stop[5], tier)
                 ix, iy = grid.to_cell(*stop[:2])
                 self.assertEqual(pockets[iy, ix], tier == "inside")
+
+    def test_rooms_looked_into_earn_no_more_corridor_stops(self):
+        """After the door look only a stop inside the room can show the rest of its walls."""
+        grid, costmap = SimArena.grid, SimArena.costmap
+        start = SimArena.world(SimArena.task["start"]["pose_arena"])[:2]
+        coverage = CameraCoverage(grid.resolution, SimArena.coverage)
+        cy, cx = np.nonzero(grid.faces)
+        coverage.seen.update(coverage._key(x, y) for x, y in zip(*grid.to_world(cx, cy)))
+        doors = detect_doors(grid, SimArena.doors)
+        for door in doors:
+            coverage.forget(grid, door.room)
+        self.assertGreater(coverage.remaining(grid), 0)
+        self.assertEqual(coverage.next_view(grid, costmap, start)[5], "outside")
+        rooms = [looked_rooms(coverage, grid, costmap, start, SimArena.doors, keys)
+                 for keys in ((), [doors[0].key], [d.key for d in doors])]
+        self.assertFalse(rooms[0][doors[0].room].any())  # not looked into: the corridor still counts
+        self.assertTrue(rooms[1][doors[0].room].all())
+        stop = coverage.next_view(grid, costmap, start, looked=rooms[2])
+        self.assertIsNotNone(stop)
+        self.assertEqual(stop[5], "inside")
+        ix, iy = grid.to_cell(*stop[:2])
+        self.assertTrue(rooms[2][iy, ix])
 
     def test_safety_net_heads_for_unmapped_space_once_every_wall_is_seen(self):
         """A 2 x 2.5 m area whose walls the camera has all seen, with a gap to unmapped space:
@@ -679,13 +701,16 @@ class SearchTests(unittest.TestCase):
     goal_oriented=False is the earlier full camera-coverage search, for comparison.
     """
 
-    def run_search(self, start, goal_oriented=True, max_stops=30, progressive=False, method=None):
+    def run_search(self, start, goal_oriented=True, max_stops=30, progressive=False, method=None,
+                   missed=None):
+        """missed: id of a sign the camera fails to read until its room's door has been looked through."""
         method = method or SimArena.room_look
         live = LiveMap(progressive)
         truth = SimArena.grid
         markers = {mid: (station, m, n) for station, (mid, m, n) in SimArena.markers().items()}
         coverage = CameraCoverage(truth.resolution, SimArena.coverage)
         sighted, confirmed, stops = set(), {}, []
+        unread = {missed} - {None}
         boxes = {}  # marker id -> RoomBox of a confirmed sign (the live node keeps the same)
         state = {"pose": tuple(start), "travelled": 0.0, "room_looks": [], "explore": []}
 
@@ -695,7 +720,7 @@ class SearchTests(unittest.TestCase):
                 coverage.mark(live.grid, *camera_xy(*pose), pose[2])
             new = False
             for mid, (_, m, n) in markers.items():
-                if mid not in sighted and simulated_detection(truth, pose, m, n):
+                if mid not in sighted and mid not in unread and simulated_detection(truth, pose, m, n):
                     sighted.add(mid)
                     new = True
             return new
@@ -734,7 +759,7 @@ class SearchTests(unittest.TestCase):
         steps = round(360 / CFG["mission"]["start_spin_step_deg"])
         for k in range(1, steps + 1):
             look((start[0], start[1], start[2] + k * 2 * math.pi / steps))
-        failed, inspected, exited = set(), [], []
+        failed, inspected, exited, looked, visited, passes = set(), [], [], [], [], 2
         state["exits"] = []
         while len(confirmed) < len(markers) and len(stops) < max_stops:
             pending = [mid for mid in sighted if mid not in confirmed and mid not in failed]
@@ -774,7 +799,12 @@ class SearchTests(unittest.TestCase):
                         state["exits"].append((door.x, door.y))
                     state["explore"].append(((door.x, door.y), set(confirmed)))
                     drive((door.x, door.y, door.yaw), interrupt=True)
+                    if door.kind == "door":
+                        looked.append(door.door.key)
+                        if unread and _in_room(live.grid, door.door, markers[missed][1] + 0.1 * markers[missed][2]):
+                            unread.clear()
                     continue
+                unread.clear()
             elif goal_oriented:
                 room = next_room_look(coverage, live.grid, live.costmap, state["pose"][:2], inspected,
                                       signs=signs)
@@ -785,10 +815,22 @@ class SearchTests(unittest.TestCase):
                     state["explore"].append(((room.x, room.y), set(confirmed)))
                     drive((room.x, room.y, room.yaw), interrupt=True)
                     continue
-            nxt = coverage.next_view(live.grid, live.costmap, state["pose"][:2], mode="all", signs=signs,
+            by_doors = goal_oriented and method == "doors"
+            done = (looked_rooms(coverage, live.grid, live.costmap, state["pose"][:2], SimArena.doors, looked)
+                    if by_doors else None)
+            nxt = coverage.next_view(live.grid, live.costmap, state["pose"][:2], visited if by_doors else (),
+                                     mode="all", signs=signs, looked=done,
                                      room_boxes=list(boxes.values()) if goal_oriented else ())
             if nxt is None:
-                break
+                passes -= 1
+                if not (by_doors and passes):
+                    break
+                for door in detect_doors(live.grid, SimArena.doors):  # the node's forget_rooms()
+                    coverage.forget(live.grid, door.room)
+                for keys in (inspected, exited, looked, visited):
+                    keys.clear()
+                continue
+            visited.append(nxt[:2])
             stops.append((nxt[5], round(nxt[3])))
             state["explore"].append((nxt[:2], set(confirmed)))
             drive(nxt[:3], interrupt=goal_oriented)
@@ -860,6 +902,18 @@ class SearchTests(unittest.TestCase):
             print(f"\ngrowing map, start {np.round(start_arena, 2)}: {explore} explore + "
                   f"{len(stops) - explore} confirm stops, {travelled:.1f} m")
             self.assertEqual(len(confirmed), 3, start_arena)
+
+    def test_sign_missed_at_its_door_is_still_found(self):
+        """A read that fails at the door (blur, glare) costs a second look, not the sign."""
+        if SimArena.room_look != "doors":
+            self.skipTest("door looks only")
+        for start_arena in [self.starts()[i] for i in (0, 1, 3)]:
+            for station, (mid, _, _) in SimArena.markers().items():
+                confirmed, stops, travelled = self.run_search(SimArena.world(start_arena), progressive=True,
+                                                              missed=mid)
+                print(f"\n{station} missed at its door, start {np.round(start_arena, 2)}: {len(stops)} stops, "
+                      f"{travelled:.1f} m")
+                self.assertEqual(len(confirmed), 3, (station, start_arena))
 
     def test_room_looks_stay_outside_the_fruit_rooms(self):
         """A room-look stop never stands inside a fruit room (behind its door line)."""

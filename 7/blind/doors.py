@@ -391,6 +391,30 @@ def _gain(coverage, grid: Grid, door: Door, x, y, yaw, unseen) -> float:
     return float(gain)
 
 
+def _matches(door: Door, keys, s: DoorSettings) -> bool:
+    return any(math.hypot(door.mid[0] - k[0], door.mid[1] - k[1]) <= s.match_radius for k in keys)
+
+
+def looked_rooms(coverage, grid: Grid, costmap: Grid, robot_xy, s: DoorSettings, looked=()) -> np.ndarray:
+    """Floor cells of the rooms whose door needs no further look, for the safety net.
+
+    looked: midpoints of the doors looked through. A door whose own stop would show too
+    little unseen wall counts as well (its room was seen from elsewhere, e.g. the start
+    spin). A door given up because its stop could not be reached does not: the corridor
+    may still offer another view into that room.
+    """
+    mask = np.zeros(grid.data.shape, dtype=bool)
+    reach = reachable_mask(costmap, *robot_xy)
+    unseen = coverage.unseen_faces(grid)
+    for door in detect_doors(grid, s):
+        if not _matches(door, looked, s):
+            view = _view(grid, costmap, door, reach, s)
+            if view is None or _gain(coverage, grid, door, *view, unseen) >= s.min_gain:
+                continue
+        mask |= door.room
+    return mask
+
+
 def next_door_look(coverage, grid: Grid, costmap: Grid, robot_xy, s: DoorSettings,
                    inspected=(), blacklist=(), signs=(), room_boxes=(), exited=()):
     """The best door to look through (gain per travel), else an exit from the robot's room.
@@ -406,15 +430,12 @@ def next_door_look(coverage, grid: Grid, costmap: Grid, robot_xy, s: DoorSetting
     travel_weight = coverage.settings.travel_weight
     blacklist_radius = coverage.settings.blacklist_radius
 
-    def matches(door, keys):
-        return any(math.hypot(door.mid[0] - k[0], door.mid[1] - k[1]) <= s.match_radius for k in keys)
-
     def allowed(pose):
         return all(math.hypot(pose[0] - bx, pose[1] - by) > blacklist_radius for bx, by in blacklist)
 
     best = None
     for door in doors:
-        if matches(door, inspected) or room_done(grid, door, signs, room_boxes):
+        if _matches(door, inspected, s) or room_done(grid, door, signs, room_boxes):
             continue
         view = _view(grid, costmap, door, reach, s)
         if view is None or not allowed(view):
@@ -430,7 +451,7 @@ def next_door_look(coverage, grid: Grid, costmap: Grid, robot_xy, s: DoorSetting
         return best
     # nothing to look into from here: if the robot is in a room, leave it by its door
     for door in sorted(doors, key=lambda d: d.room_area):
-        if matches(door, exited) or not _in_room(grid, door, robot_xy, grow=0):
+        if _matches(door, exited, s) or not _in_room(grid, door, robot_xy, grow=0):
             continue
         view = _view(grid, costmap, door, reach, s, sign=-1.0)
         if view is not None and allowed(view):
