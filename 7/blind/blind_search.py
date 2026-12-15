@@ -783,7 +783,7 @@ class BlindSearch(Node):
         m = self.cfg["mission"]
         blacklist, inspected, exited, room_failures, failures = [], [], [], {}, 0
         looked = []       # doors really looked through (inspected also holds the ones given up)
-        net_visited = []  # safety-net stops reached: only the safety net skips them, door looks do not
+        net_visited = []  # safety-net views taken (x, y, yaw): only the safety net skips them, door looks do not
         while len(self.entrances) < len(self.key):
             if time.monotonic() > deadline:
                 self.get_logger().warning("EXPLORE: time limit reached")
@@ -816,10 +816,10 @@ class BlindSearch(Node):
                 # a room looked into through its door is only searched further from inside
                 done = (looked_rooms(coverage, grid, costmap, (x, y), self.door_settings, looked)
                         if self.room_look == "doors" else None)
-                nxt = coverage.next_view(grid, costmap, (x, y), blacklist + net_visited, mode="all", signs=signs,
+                nxt = coverage.next_view(grid, costmap, (x, y), blacklist, mode="all", signs=signs, visited=net_visited,
                                          room_boxes=list(self.room_boxes.values()), looked=done)
                 if nxt is None:
-                    self.log("EXPLORE: every room looked into and every reachable wall seen")
+                    self.log("EXPLORE: no stop left that would show enough unseen wall")
                     break
                 goal, gain, tier = nxt[:3], nxt[3], f"safety-net/{nxt[5]}"
             confirmed = [self.key[i] for i in self.entrances]
@@ -866,11 +866,11 @@ class BlindSearch(Node):
                 if kind == "door":
                     looked.append(room.centroid)
             else:
-                # a safety-net stop is used once: if the camera is too close to the wall to mark
+                # a safety-net view (place and heading) is used once: if the camera is too close to the wall to mark
                 # it as seen, its gain never drops and the same stop would be chosen forever.
                 # Kept apart from the failed-goal blacklist, which door looks also obey: a door
                 # found later whose view lies near this stop must still be looked through.
-                net_visited.append(goal[:2])
+                net_visited.append(goal[:3])
             self.dwell()
 
     def revisit_seen_signs(self, deadline):

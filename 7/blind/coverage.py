@@ -111,9 +111,15 @@ class HeadingWindow:
         ahead, left = d * np.cos(self.offsets) - CAMERA_AHEAD_M, d * np.sin(self.offsets)
         return ~wall[self.rays] | sign_fits(self.settings, np.arctan2(left, ahead), np.hypot(ahead, left))
 
-    def best(self, useful, counted):
-        """(gain, yaw) of the heading that collects most of the per-ray values in useful."""
+    def best(self, useful, counted, used=()):
+        """(gain, yaw) of the heading that collects most of the per-ray values in useful.
+
+        used: headings already taken here. Those within half a window of one are left out.
+        """
         sums = (useful[self.rays] * counted).sum(axis=1)
+        for taken in used:
+            turn = self.angles + self.centre - taken
+            sums[np.abs(np.arctan2(np.sin(turn), np.cos(turn))) < 0.5 * len(self.offsets) * self.step] = 0.0
         j = int(np.argmax(sums))
         yaw = self.angles[j] + self.centre
         return float(sums[j]), math.atan2(math.sin(yaw), math.cos(yaw))
@@ -246,7 +252,13 @@ class CameraCoverage:
         """Unseen wall-face cells, for logging."""
         return int(self.unseen_faces(grid).sum())
 
-    def candidates(self, grid: Grid, costmap: Grid, robot_xy, blacklist=()):
+    def candidates(self, grid: Grid, costmap: Grid, robot_xy, blacklist=(), rooms=None):
+        """World (x, y) of possible stops: reachable, off the walls, candidate_spacing apart.
+
+        rooms: floor mask of rooms to search from inside. One with no such stop (too narrow,
+        or the few good cells fall between the samples) gets its roomiest passable cells:
+        otherwise the whole room would be left out without a word.
+        """
         s = self.settings
         reachable = reachable_mask(costmap, *robot_xy)
         k = max(1, int(round(s.candidate_spacing / costmap.resolution)))
@@ -260,7 +272,18 @@ class CameraCoverage:
         sub[::k, ::k] = True
         if not (mask & sub).any():
             sub[:] = True
-        cy, cx = np.nonzero(mask & sub)
+        chosen = mask & sub
+        if rooms is not None and rooms.any():
+            # the room mask lies on the map's grid, the candidates on the costmap's
+            ix, iy = grid.to_cell(*costmap.to_world(*np.meshgrid(np.arange(costmap.width), np.arange(costmap.height))))
+            count, labels = cv2.connectedComponents(rooms.astype(np.uint8), connectivity=4)
+            room_of = np.where(grid.inside(ix, iy), labels[np.clip(iy, 0, grid.height - 1),
+                                                           np.clip(ix, 0, grid.width - 1)], 0)
+            for k in range(1, count):
+                floor = safe & (room_of == k)
+                if floor.any() and not (chosen & floor).any():
+                    chosen |= floor & (costmap.data <= int(costmap.data[floor].min()) + 10)
+        cy, cx = np.nonzero(chosen)
         if not len(cx):
             return np.empty(0), np.empty(0)
         wx, wy = costmap.to_world(cx, cy)
@@ -271,7 +294,7 @@ class CameraCoverage:
         return wx[keep], wy[keep]
 
     def next_view(self, grid: Grid, costmap: Grid, robot_xy, blacklist=(), mode="all", signs=(),
-                  room_boxes=(), looked=None):
+                  room_boxes=(), looked=None, visited=()):
         """Best (x, y, yaw, gain, score, tier) stop, or None when nothing is left to see.
 
         mode "rooms" (goal-oriented): stops in the corridor only, and only the
@@ -294,6 +317,8 @@ class CameraCoverage:
         looked: floor cells of rooms already looked into through their door
         (doors.looked_rooms). What is still unseen in them (side walls) cannot be
         read from the corridor, so it only counts for stops inside these rooms.
+        visited: (x, y, yaw) of the stops already made. Only their own view is used up: the
+        lens covers about 25 deg, so one spot in a small room may need several headings.
         """
         s = self.settings
         unseen = self.unseen_faces(grid)
@@ -323,7 +348,7 @@ class CameraCoverage:
         if looked is None:
             looked = np.zeros(pockets.shape, dtype=bool)
         not_looked = ~(cv2.dilate(looked.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
-        wx, wy = self.candidates(grid, costmap, robot_xy, blacklist)
+        wx, wy = self.candidates(grid, costmap, robot_xy, blacklist, looked)
         if not len(wx):
             return None
         gx, gy = grid.to_cell(wx, wy)
@@ -351,7 +376,8 @@ class CameraCoverage:
                 useful *= not_looked[np.clip(iy, 0, grid.height - 1), np.clip(ix, 0, grid.width - 1)]
             if not useful.any():
                 continue
-            gain, yaw = window.best(useful, window.counted(wall, dist))
+            used = [v[2] for v in visited if math.hypot(x - v[0], y - v[1]) <= s.blacklist_radius]
+            gain, yaw = window.best(useful, window.counted(wall, dist), used)
             if gain < s.min_gain:
                 continue
             travel = math.hypot(x - robot_xy[0], y - robot_xy[1])

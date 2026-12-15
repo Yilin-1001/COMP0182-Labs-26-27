@@ -51,6 +51,8 @@ Gain thresholds count rays, so tune them together with `coverage.ray_step_deg`
 and `coverage.fov_fraction`. The latter also limits the initial scan increment.
 At the calibrated HFOV of 34.78°, the real-size arena uses 15 steps of 24°
 and practice uses 14 steps of about 25.71°.
+A fallback stop uses up only its own heading, so one spot can be used again to
+look another way.
 
 Run the growing-map check with `ARENA=real python3 blind/tests/test_offline.py SearchTests.test_search_with_a_growing_map`.
 Repeat with `ARENA=practice` to check the larger map. The test estimates travel
