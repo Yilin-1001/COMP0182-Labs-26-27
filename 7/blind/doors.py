@@ -15,6 +15,10 @@ Look: stand on the corridor side at M + d * n (M the door midpoint, n the unit n
 of J1 J2 pointing out of the room) facing -n, straight through the door at the room's
 back wall, where its sign hangs.
 
+Turn: with no door left to look through, the robot drives into each room whose sign is
+missing, to its roomiest spot, and turns round there in steps, standing still at each
+(next_room_turn, turn_around). Only then the safety net takes over.
+
 Exit: a robot on the room side of a door with no door left to look through first
 drives out through that door to its corridor-side stop, facing the corridor, so the
 LiDAR maps the corridor and its doors. A robot the safety net sent into the room does not,
@@ -432,6 +436,68 @@ def room_unfinished(coverage, grid: Grid, costmap: Grid, robot_xy, s: DoorSettin
                                       room_boxes=room_boxes, visited=visited, within=door.room)
             return view is not None and view[3] >= s.stay_min_gain
     return False
+
+
+@dataclass
+class RoomTurn:
+    x: float
+    y: float
+    cost: int                       # global costmap cost at the spot
+    door: Door
+
+
+def next_room_turn(grid: Grid, costmap: Grid, robot_xy, s: DoorSettings, turned=(), signs=(), room_boxes=(),
+                   max_cost: int = 62) -> RoomTurn | None:
+    """The nearest room still to be searched by turning round in it, and its roomiest spot.
+
+    The roomiest spot is the reachable floor cell with the lowest costmap cost: next to a wall
+    Nav2 refuses to turn. A room with no spot up to max_cost is left to the safety net.
+    turned: midpoints of the doors of rooms already done; rooms with a confirmed sign are skipped.
+    """
+    reach = reachable_mask(costmap, *robot_xy)
+    cy, cx = np.nonzero(reach)
+    if not len(cx):
+        return None
+    wx, wy = costmap.to_world(cx, cy)
+    gx, gy = grid.to_cell(wx, wy)
+    on_map = grid.inside(gx, gy)
+    cx, cy, wx, wy, gx, gy = (v[on_map] for v in (cx, cy, wx, wy, gx, gy))
+    best = None
+    for door in detect_doors(grid, s):
+        if _matches(door, turned, s) or room_done(grid, door, signs, room_boxes):
+            continue
+        floor = np.flatnonzero(door.room[gy, gx])
+        if not len(floor):
+            continue
+        cost = costmap.data[cy[floor], cx[floor]]
+        k = int(np.argmin(cost))
+        if cost[k] > max_cost:
+            continue
+        x, y = float(wx[floor[k]]), float(wy[floor[k]])
+        distance = math.hypot(x - robot_xy[0], y - robot_xy[1])
+        if best is None or distance < best[0]:
+            best = (distance, RoomTurn(x, y, int(cost[k]), door))
+    return None if best is None else best[1]
+
+
+def turn_around(steps: int, turn, look, done, max_refused: int = 3):
+    """Turn and look, steps times, until done(); (looks made, turns refused).
+
+    turn(k) goes on to the k-th heading and tells whether it got there; a refused one is tried
+    again, and after max_refused refusals in a row the robot gives up on this spot.
+    """
+    looks = refused = in_a_row = 0
+    for _ in range(steps):
+        if done():
+            break
+        if turn(looks + 1):
+            looks, in_a_row = looks + 1, 0
+            look()
+        else:
+            refused, in_a_row = refused + 1, in_a_row + 1
+            if in_a_row >= max_refused:
+                break
+    return looks, refused
 
 
 def next_door_look(coverage, grid: Grid, costmap: Grid, robot_xy, s: DoorSettings,

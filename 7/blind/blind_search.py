@@ -76,7 +76,7 @@ from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 from visualization_msgs.msg import Marker, MarkerArray  # noqa: E402
 
 from coverage import CameraCoverage, next_room_look  # noqa: E402
-from doors import detect_doors, looked_rooms, next_door_look, room_unfinished  # noqa: E402
+from doors import detect_doors, looked_rooms, next_door_look, next_room_turn, room_unfinished, turn_around  # noqa: E402
 from escape import choose_twist  # noqa: E402
 from grid import escape_target, Grid, line_of_sight, on_wall, reachable_mask, wall_facing  # noqa: E402
 from arenas import arena_name  # noqa: E402
@@ -151,6 +151,8 @@ class BlindSearch(Node):
         self.deferred: dict[int, tuple] = {}   # marker id -> (observation count, stops reached) when deferred
         self.stops_reached = 0                 # exploration stops arrived at (a deferred sign waits for the next)
         self.revisited: set[int] = set()       # signs REVISIT has gone back for
+        self.room_turn = cfg.get("room_turn") or {}
+        self.turned_rooms: list = []           # door midpoints of the rooms turned round in (or given up)
         self.scan = None
         self.debug_poses: dict[str, tuple] = {}
         self.result: dict = {"stops": [], "entrances": {}}
@@ -351,6 +353,24 @@ class BlindSearch(Node):
 
     def dwell(self, seconds=None):
         time.sleep(self.cfg["mission"]["dwell_s"] if seconds is None else seconds)
+
+    def look_still(self, seconds, frames) -> bool:
+        """Stand still for seconds and until that many frames were taken standing still, all newer
+        than the stop. False when the robot does not come to rest or the camera gives none."""
+        self.stop_robot()
+        limit = time.monotonic() + 3.0
+        while not self.is_still():
+            if time.monotonic() > limit:
+                return False
+            time.sleep(0.02)
+        still_ns, t0 = self.get_clock().now().nanoseconds, time.monotonic()
+        while time.monotonic() < t0 + seconds + 3.0:
+            with self.lock:
+                fresh = sum(f.still and f.stamp_ns > still_ns for f in self.frames)
+            if fresh >= frames and time.monotonic() >= t0 + seconds:
+                return True
+            time.sleep(0.02)
+        return False
 
     # ------------------------------------------------------------------ motion
     def navigate(self, x, y, yaw, interrupt=None, label="goal") -> str:
@@ -824,6 +844,45 @@ class BlindSearch(Node):
             raise MissionError(f"Exploration ended without confirming every entrance; missing {missing}")
         self.name_rooms()
 
+    def turn_in_room(self, spot, deadline):
+        """Drive to the roomiest spot of a room and turn round there in steps, standing still at
+        each, until a sign is sighted. Done once per room, whatever the outcome."""
+        t = self.room_turn
+        x, y, _ = self.robot_pose()
+        goal = (spot.x, spot.y, math.atan2(spot.y - y, spot.x - x))
+        steps = max(1, round(360.0 / float(t["step_deg"])))
+        self.turned_rooms.append(spot.door.key)
+        record = {"pose": [round(v, 3) for v in goal], "gain": 0.0, "tier": "room-turn",
+                  "confirmed": [self.key[i] for i in self.entrances], "cost": spot.cost, "looks": 0, "refused": 0}
+        self.result["stops"].append(record)
+        self.plan_maps.append((len(self.result["stops"]), self.snapshot()[0]))
+        self.log(f"EXPLORE stop {len(self.result['stops'])}: turn round in the room behind the door at "
+                 f"({spot.door.mid[0]:.2f}, {spot.door.mid[1]:.2f}), {steps} steps, cost {spot.cost}, "
+                 f"confirmed {record['confirmed']}")
+        res = self.move_to_view(goal, "room-turn", interrupt=self.pending_id)
+        if res != "succeeded":
+            if res != "interrupted":
+                self.get_logger().warning(f"ROOM TURN: spot not reached ({res}); leaving this room to the safety net")
+            return
+        self.stops_reached += 1
+        blind = 0
+
+        def look():
+            nonlocal blind
+            blind += not self.look_still(float(t["dwell_s"]), int(t["min_frames"]))
+
+        look()
+        start = self.robot_pose()[2]
+
+        def turn(k):
+            return self.rotate_by(wrap(start + k * 2 * math.pi / steps - self.robot_pose()[2]))
+
+        record["looks"], record["refused"] = turn_around(
+            steps, turn, look, lambda: self.pending_id() is not None or time.monotonic() > deadline,
+            int(t["max_refused"]))
+        self.log(f"ROOM TURN: {record['looks']} of {steps} headings, {record['refused']} turns refused, "
+                 f"{blind} without fresh frames; sighted {self.key.get(self.pending_id(), 'no new sign')}")
+
     def forget_rooms(self):
         """Look through every door again: a sign still missing was not read where its wall
         was marked as seen. Rooms whose sign is confirmed stay done (next_door_look)."""
@@ -879,6 +938,12 @@ class BlindSearch(Node):
                 self.log("EXPLORE: no door left; revisiting seen signs before the safety net")
                 self.revisit_seen_signs(deadline)
                 continue
+            if self.room_look == "doors" and self.room_turn.get("enabled") and (room is None or kind == "exit"):
+                spot = next_room_turn(grid, costmap, (x, y), self.door_settings, self.turned_rooms, signs,
+                                      list(self.room_boxes.values()), int(self.room_turn["max_cost"]))
+                if spot is not None:
+                    self.turn_in_room(spot, deadline)
+                    continue
             if room is not None:
                 goal, gain, tier = (room.x, room.y, room.yaw), room.gain, kind
             else:

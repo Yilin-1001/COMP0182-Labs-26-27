@@ -50,6 +50,14 @@ doors:                                   # door-midpoint room looks (blind/doors
   view_distances: [0.4, 0.46, 0.32, 0.26, 0.56]  # corridor-side offsets in preference order (m)
   match_radius: 0.22                     # same door across map updates (m)
 
+room_turn:                               # no door left to look through: turn round in each room without a sign
+  enabled: true                          # false: straight to the safety net, as before
+  step_deg: 15                           # whole turn in 360 / step_deg steps, standing still at each
+  dwell_s: 1.0                           # at least this long at each step
+  min_frames: 3                          # and until this many new frames were taken standing still
+  max_refused: 3                         # turns Nav2 refuses in a row before leaving the room to the safety net
+  max_cost: 62                           # 0..98 global costmap cost at the spot; a narrower room is skipped
+
 vision:                                  # which PnP observations count
   min_distance: 0.33                     # nearest reading accepted (coverage.min_range is the planning limit:
                                          # stops keep further off, but one that ends a little nearer still reads)

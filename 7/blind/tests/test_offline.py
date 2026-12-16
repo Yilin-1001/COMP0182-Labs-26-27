@@ -24,7 +24,7 @@ from arenas import arena_files, arena_name  # noqa: E402
 from escape import choose_twist, footprint_clearance  # noqa: E402
 from coverage import (CAMERA_AHEAD_M, CameraCoverage, CoverageSettings, HeadingWindow, camera_xy,  # noqa: E402
                       next_room_look, sign_fits, split_free)
-from doors import detect_doors, looked_rooms, next_door_look, room_unfinished, _in_room  # noqa: E402
+from doors import detect_doors, looked_rooms, next_door_look, next_room_turn, room_unfinished, turn_around, _in_room  # noqa: E402
 from grid import Grid, escape_target, inflate, line_of_sight, on_wall, passable, reachable_mask, wall_facing  # noqa: E402
 from room_geometry import park_pose, room_box, room_profile, rooms_left_to_right, view_pose  # noqa: E402
 import settings  # noqa: E402
@@ -836,6 +836,7 @@ class SearchTests(unittest.TestCase):
         for k in range(1, steps + 1):
             look((start[0], start[1], start[2] + k * 2 * math.pi / steps))
         failed, inspected, exited, looked, visited, passes = set(), [], [], [], [], 2
+        turned, room_turn = [], CFG.get("room_turn") or {}
         state["exits"] = []
         while len(confirmed) < len(markers) and len(stops) < max_stops:
             pending = [mid for mid in sighted if mid not in confirmed and mid not in failed]
@@ -866,6 +867,27 @@ class SearchTests(unittest.TestCase):
             if goal_oriented and method == "doors":
                 door = next_door_look(coverage, live.grid, live.costmap, state["pose"][:2], SimArena.doors,
                                       inspected, signs=signs, room_boxes=list(boxes.values()), exited=exited)
+                if room_turn.get("enabled") and (door is None or door.kind == "exit"):
+                    spot = next_room_turn(live.grid, live.costmap, state["pose"][:2], SimArena.doors, turned,
+                                          signs, list(boxes.values()), room_turn["max_cost"])
+                    if spot is not None:
+                        unread.clear()
+                        turned.append(spot.door.key)
+                        stops.append(("room-turn", spot.cost))
+                        state["explore"].append(((spot.x, spot.y), set(confirmed)))
+                        x, y, _ = state["pose"]
+                        drive((spot.x, spot.y, math.atan2(spot.y - y, spot.x - x)), interrupt=True)
+
+                        def waiting():
+                            return any(mid not in confirmed and mid not in failed for mid in sighted)
+
+                        def turn(_):
+                            px, py, yaw = state["pose"]
+                            state["pose"] = (px, py, wrap(yaw + math.radians(room_turn["step_deg"])))
+                            return True
+
+                        turn_around(round(360 / room_turn["step_deg"]), turn, lambda: look(state["pose"]), waiting)
+                        continue
                 if door is not None and door.kind == "exit" and room_unfinished(
                         coverage, live.grid, live.costmap, state["pose"][:2], SimArena.doors, visited,
                         signs=signs, room_boxes=list(boxes.values())):
@@ -1096,6 +1118,41 @@ class DoorTests(unittest.TestCase):
             self.assertFalse(in_fruit_room(view, m, n, SimArena.door(station), SimArena.half_width(station)))
             bearing = math.atan2(*(m - view)[::-1])
             self.assertLess(abs(wrap(bearing - math.atan2(-d.out[1], -d.out[0]))), math.radians(15))
+
+    def test_room_turn_takes_the_roomiest_spot_of_each_room_once(self):
+        grid, costmap, s = SimArena.grid, SimArena.costmap, SimArena.doors
+        robot = SimArena.world(SimArena.task["start"]["pose_arena"])[:2]
+        signs = [(m, n) for _, m, n in SimArena.markers().values()]
+        reach, turned, rooms = reachable_mask(costmap, *robot), [], 0
+        while (spot := next_room_turn(grid, costmap, robot, s, turned, signs)) is not None:
+            ix, iy = grid.to_cell(spot.x, spot.y)
+            self.assertTrue(spot.door.room[int(iy), int(ix)])
+            self.assertLessEqual(spot.cost, 62)
+            self.assertEqual(spot.cost, costmap.data[reach & spot.door.room].min())
+            for m, n in signs:  # a room with a confirmed sign is done
+                self.assertFalse(_in_room(grid, spot.door, m + 0.1 * n))
+            turned.append(spot.door.key)
+            rooms += 1
+            self.assertLessEqual(rooms, 7)
+        self.assertGreater(rooms, 0)
+        self.assertIsNone(next_room_turn(grid, costmap, robot, s, max_cost=-1))
+
+    def test_turn_around_looks_at_every_heading_and_stops_early(self):
+        def run(answers, steps=24, sighted_after=99):
+            headings, looks = [], []
+
+            def turn(k):
+                headings.append(k)
+                return answers.pop(0) if answers else True
+
+            made = turn_around(steps, turn, lambda: looks.append(1), lambda: len(looks) >= sighted_after)
+            self.assertEqual(made[0], len(looks))
+            return made, headings
+
+        self.assertEqual(run([]), ((24, 0), list(range(1, 25))))
+        self.assertEqual(run([], sighted_after=5)[0], (5, 0))
+        self.assertEqual(run([True, False, True])[1][:4], [1, 2, 2, 3])  # a refused heading is tried again
+        self.assertEqual(run([True, False, False, False]), ((1, 3), [1, 2, 2, 2]))
 
     @unittest.skipUnless(ARENA == "real", "SLAM maps recorded in the real-size SIM arena")
     def test_slam_maps_give_only_real_doorways(self):

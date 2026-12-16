@@ -135,6 +135,7 @@ def score(case, out, max_error):
     row.update(state="success" if ok else "failure", notes="; ".join(notes),
                explore_s=res.get("explore_s"), total_s=res.get("total_s"), blind_wall_s=oc.get("blind_wall_s"),
                stops=len(stops), door_stops=sum(s["tier"] in ("door", "exit") for s in stops),
+               turn_stops=sum(s["tier"] == "room-turn" for s in stops),
                net_stops=sum(s["tier"].startswith("safety-net") for s in stops),
                revisits=len(re.findall(r"REVISIT \w+: seen", log)))
     return row
