@@ -54,14 +54,6 @@ and practice uses 14 steps of about 25.71°.
 A fallback stop uses up only its own heading, so one spot can be used again to
 look another way.
 
-When no door is left to look through, the robot turns round once in every room
-whose sign is missing (`room_turn` in the config). It drives to the spot with the
-lowest costmap cost, then turns in steps of `step_deg`. At each step it stands
-still for `dwell_s` and until `min_frames` new frames were taken at rest.
-The turn ends as soon as a sign is sighted, or after `max_refused` refusals by
-Nav2 in a row. The fallback search takes over afterwards. Set `enabled: false`
-to go straight to it. Practice keeps it off.
-
 Readings nearer than `vision.min_distance` or beyond the 45° limit never place a
 sign. Three of them send the robot to look at that spot from in front instead.
 
