@@ -130,7 +130,7 @@ grep -A4 -E '^(target_fruit|marker_id_to_fruit)' 7/config/real_mission.yaml
 可选 `banana`（ID 7）、`apple`（ID 23）、`strawberry`（ID 42）。
 
 - 如果老师换了 ID 和水果的对应关系，改同一文件里的 `marker_id_to_fruit`。
-- 如果标志尺寸变了，改 `black_square_m`，它是**黑色方块的边长**，现在是 0.14 m。改完要重启 `decode` 和 `blind`。
+- 如果标志尺寸变了，改 `black_square_m`，它是**黑色方块的边长**，现在是 0.11 m（12 月 17 日展示场地）。改完要重启 `decode` 和 `blind`。
 
 ### 3.2 摆放
 
